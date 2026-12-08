@@ -17,12 +17,18 @@ if($ObsMajor -eq '33'){
  Copy-Item "$cueBuild/Release/sunjoo-media-cue-filter.dll" "$cueRuntime/obs-plugins/64bit/" -Force
  Copy-Item "$cueBuild/Release/filter-frontend-test.dll" "$cueRuntime/obs-plugins/64bit/" -Force
 }
-$cueFlags=@('FILTER_TEST_WEBM','FILTER_TEST_RANGE','FILTER_TEST_PREVIEW_AUDIO','FILTER_TEST_EDITOR','FILTER_TEST_FRACTIONAL','FILTER_TEST_STANDBY','FILTER_TEST_STANDBY_IN','FILTER_TEST_REPLAY','FILTER_TEST_EOF','FILTER_TEST_REPLAY_IN','FILTER_TEST_RESET')
+$cueFlags=@('FILTER_TEST_WEBM','FILTER_TEST_RANGE','FILTER_TEST_PREVIEW_AUDIO','FILTER_TEST_EDITOR','FILTER_TEST_FRACTIONAL','FILTER_TEST_STANDBY','FILTER_TEST_STANDBY_IN','FILTER_TEST_REPLAY','FILTER_TEST_EOF','FILTER_TEST_REPLAY_IN','FILTER_TEST_RESET','FILTER_TEST_FIRST_CUE','FILTER_TEST_FIRST_CUE_EARLY','FILTER_TEST_LOOP_CUT','FILTER_TEST_PREVIEW_PLAY')
 $cuePrevious=@{};foreach($cueFlag in $cueFlags){$cuePrevious[$cueFlag]=[Environment]::GetEnvironmentVariable($cueFlag,'Process')}
 try{
  foreach($cueCase in $Cases){
-  foreach($cueFlag in $cueFlags){[Environment]::SetEnvironmentVariable($cueFlag,$null,'Process')}
+  foreach($cueFlag in $cueFlags){Remove-Item -LiteralPath "Env:$cueFlag" -ErrorAction SilentlyContinue}
+  if($cueCase -like 'first-*'){
+   $env:FILTER_TEST_FIRST_CUE='1'
+   if($cueCase -like 'first-cut*'){$env:FILTER_TEST_LOOP_CUT='1'}
+   if($cueCase -like '*-early*'){$env:FILTER_TEST_FIRST_CUE_EARLY='1'}
+  }
   if($cueCase -like '*webm'){$env:FILTER_TEST_WEBM='1'}
+  if($cueCase -like 'preview-play-*'){$env:FILTER_TEST_PREVIEW_PLAY='1'}
   if($cueCase -like 'range-*'){$env:FILTER_TEST_RANGE='1'}
   if($cueCase -like 'preview-audio-*'){$env:FILTER_TEST_PREVIEW_AUDIO='1'}
   if($cueCase -like 'editor-*'){$env:FILTER_TEST_EDITOR='1'}
@@ -45,4 +51,7 @@ try{
    throw "UI validation failed: $cueCase"
   }
  }
-}finally{foreach($cueFlag in $cueFlags){[Environment]::SetEnvironmentVariable($cueFlag,$cuePrevious[$cueFlag],'Process')}}
+}finally{foreach($cueFlag in $cueFlags){
+ if($null -eq $cuePrevious[$cueFlag]){Remove-Item -LiteralPath "Env:$cueFlag" -ErrorAction SilentlyContinue}
+ else{[Environment]::SetEnvironmentVariable($cueFlag,$cuePrevious[$cueFlag],'Process')}
+}}

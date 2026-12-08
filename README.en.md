@@ -1,10 +1,11 @@
-# Sunjoo Media Cue Control 0.8.11
+# Sunjoo Media Cue Control 0.8.12
 
 [한국어](README.md) · Author: **SunjooAn** · Windows x64 · GPL-2.0-or-later
 
 An OBS Studio filter for the built-in **Media Source**. Drag a local video into OBS as usual, then add **Sunjoo Media Cue Control** as an audio/video filter.
 
 - Studio preview: hold the first frame, or the configured In point, silently.
+- When a frame-zero still is already prepared, show it immediately on preview re-entry and restore it during decoder restart at the start of a Cut or Fade.
 - Program entry: start playback when the transition begins.
 - With looping enabled, Program repeats the selected In/Out range. With looping disabled, Out or EOF: hold the final picture silently. Play starts a new pass from the beginning/In. Ordinary Pause resumes in place.
 - Resetting a nonzero In to the whole range restores the first-frame poster.
@@ -22,8 +23,8 @@ Download the ZIP matching your OBS version from [Releases](https://github.com/su
 
 | Package | Tested target |
 |---|---|
-| `OBS32-SunjooMediaCueControl-0.8.11-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
-| `OBS33-SunjooMediaCueControl-0.8.11-Windows-x64.zip` | OBS Studio 33.0.0, Windows x64 |
+| `OBS32-SunjooMediaCueControl-0.8.12-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
+| `OBS33-SunjooMediaCueControl-0.8.12-Windows-x64.zip` | OBS Studio 33.0.3, Windows x64 |
 
 1. Close OBS and extract the complete ZIP.
 2. Run `Install-SunjooMediaCueControl.cmd` as administrator.
@@ -44,6 +45,8 @@ Open the filter properties and click the range-editor button. Drag the green In 
 The waveform uses the maximum absolute amplitude across channels, preserving opposite-phase stereo. It stores at most 32,768 peak bins and reanalyses the visible interval when zoomed. It is a visual editing aid, not a dB meter or sample-accurate playback cutter.
 
 ## Validation and limitations
+
+The corrected OBS 32.2.2 transition test captured 274 output frames in 11 MP4 and WebM Cut and Fade runs. It recorded no black output frames or missing media frames. First Play, Pause and Stop passed 10 repeated runs on OBS 32.2.2 and 8 on OBS 33.0.3. See the [0.8.12 release and validation notes](RELEASE-0.8.12.md).
 
 See [0.8.2 performance and playback results](PERFORMANCE-0.8.2.md) for that earlier build. The earlier 0.8.0 binaries passed **1046 checks** across OBS 32.2.2 and 33.0.0. Tests used real libobs, D3D11, native media sources, CUT/fade transitions and Qt editor windows. The practical load test used 64 filtered media sources with four 1080p videos playing and local 1080p60 H.264/AAC recording. See [validation](VALIDATION.md), [structured results](validation-summary.json) and [broadcast review](BROADCAST-REVIEW.md).
 

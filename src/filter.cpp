@@ -345,13 +345,17 @@ struct Control {
   ++captureGeneration;captureIn=target;if(!reuseStill)std::atomic_store(&still,std::shared_ptr<StillFrame>{});
   cueIn=target;settleAt=0;zeroFallback=0;seekPending=true;warmSerial=videoSerial;
   waitingRestart=unloaded||state==OBS_MEDIA_STATE_ENDED||state==OBS_MEDIA_STATE_STOPPED||state==OBS_MEDIA_STATE_NONE;unloaded=false;
-  if(target==0&&preloadIn==0){waitingRestart=false;seekPending=false;zeroFallback=3;stopNative(source);}
+   if(target==0&&preloadIn==0){
+    waitingRestart=false;seekPending=false;zeroFallback=3;
+    showStill(source);
+    stopNative(source);
+   }
   else if(waitingRestart)restartNative(source);else if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);
   priming=true;armed=false;rangeEnded=false;prepareAt=os_gettime_ns();appliedRevision=revision;
  }
  void prepareTick(obs_source_t *source,bool active) {
   auto now=os_gettime_ns();auto state=obs_source_media_get_state(source);
-  if(waitingRestart){if(now-prepareAt<80000000ull)return;waitingRestart=false;warmSerial=videoSerial;if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);prepareAt=now;return;}
+   if(waitingRestart){if(now-prepareAt<80000000ull)return;waitingRestart=false;warmSerial=videoSerial;if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);prepareAt=now;return;}
   if(seekPending){
    if(state==OBS_MEDIA_STATE_ENDED||state==OBS_MEDIA_STATE_STOPPED||state==OBS_MEDIA_STATE_NONE){if(!ownRestarts)restartNative(source);waitingRestart=true;prepareAt=now;return;}
    if(state!=OBS_MEDIA_STATE_PLAYING){if(!ownPlays)playNative(source,false);return;}
@@ -374,12 +378,16 @@ struct Control {
    if(zeroFallback==2){if(now-prepareAt<80000000ull)return;obs_source_output_video(source,nullptr);obs_source_show_preloaded_video(source);preloadIn=0;stopNative(source);zeroFallback=3;prepareAt=now;return;}
    if(zeroFallback==3){
     if(ownStops||now-prepareAt<50000000ull||obs_source_media_get_time(source)>150)return;
-    if(!active&&!programHold&&state==OBS_MEDIA_STATE_STOPPED&&obs_source_get_width(source)){
-     // Leave the native preview decoder stopped on the already shown cue.
-     // OBS's media button can now restart it directly on the first click.
+     if(!programHold&&state==OBS_MEDIA_STATE_STOPPED&&preloadIn==0&&obs_source_get_width(source)){
      obs_source_show_preloaded_video(source);
      preparing=false;
-     armed=true;
+      armed=!active;
+      if(active){
+       // A transition can arrive after the still appears but before Stop
+       // settles. Keep the same cover through the one real restart.
+       programHold=true;
+       releaseHold(source);
+      }
      return;
     }
     restartNative(source);playNative(source,true);zeroFallback=4;prepareAt=now;return;
@@ -595,6 +603,11 @@ struct Control {
   offStopped=false;
   if(!active)playingRange.reset();
   if(active) {
+    // A native Stop or Restart can clear the async texture between the first
+    // display and live playback. Restore the validated cue while the decoder
+    // settles or produces its first new frames.
+    if(cueIn==0&&runIn==0&&preloadIn==0&&!ended&&!obs_source_get_width(source)&&
+       (preparing||releasingZero||videoSerial<resumeBufferAfterFrame))showStill(source);
    const bool leavingPreviewPlayback=std::exchange(previewPlayback,false);
    if(leavingPreviewPlayback){playRequest=false;restartRequest=false;}
    if(playingRange&&(stopRequest||playRequest||restartRequest))playingRange.reset();
@@ -673,7 +686,7 @@ struct Control {
    const bool manualPlay=playRequest.exchange(false);
    const bool manualRestart=restartRequest.exchange(false);
    const bool manualStop=previewStopRequest.exchange(false);
-   const bool startFromZeroCue=manualPlay&&!manualRestart&&!manualStop&&!previewPlayback&&
+    const bool startFromZeroCue=manualPlay&&!manualRestart&&!manualStop&&!previewPlayback&&
                                enabled&&wasShowing&&!wasActive&&!changed&&appliedRevision==revision&&cueIn==0;
    if(manualPlay&&enabled&&wasShowing&&!wasActive)previewPlayback=true;
    if(manualPlay&&previewPlayback&&!manualStop&&!changed&&appliedRevision==revision&&preparing){
@@ -693,7 +706,7 @@ struct Control {
     // A native zero cue has already cycled through Stop. Some decoders can
     // acknowledge Resume yet end immediately. Start it the same way as a
     // program zero cue. Once playing, Pause/Play still resumes in place.
-    if(startFromZeroCue)restartNative(source);
+     if(startFromZeroCue)restartNative(source);
     else if(manualPlay&&state==OBS_MEDIA_STATE_PAUSED)playNative(source,false);
     mutePreview=true;
     obs_source_release(source);
@@ -710,7 +723,7 @@ struct Control {
    mutePreview=true;
    // Native paused seeking updates the preload texture but does not set its
    // async_active flag. Explicitly expose that texture on initial preparation.
-   if(!obs_source_get_width(source))obs_source_show_preloaded_video(source);
+    if(!obs_source_get_width(source))obs_source_show_preloaded_video(source);
   }
   enabled=true;wasActive=active;wasShowing=showing;
   obs_source_release(source);

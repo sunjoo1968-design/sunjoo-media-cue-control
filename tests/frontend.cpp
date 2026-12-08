@@ -65,6 +65,103 @@ static void finish(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media){
  blog(LOG_INFO,"[FILTER-UI] COMPLETE failures=%d",failures);
  QTimer::singleShot(1500,[]{for(auto *w:QApplication::topLevelWidgets())if(qobject_cast<QDialog*>(w))w->close();static_cast<QWidget*>(obs_frontend_get_main_window())->close();QCoreApplication::quit();});
 }
+struct FirstCueSample {
+ obs_source_t *clip=nullptr;
+ uint64_t selectedAt=0,shownAt=0,shownHash=0;
+ std::atomic<uint64_t> transitionAt{0};
+ std::atomic<unsigned> outputFrames{0},darkFrames{0},backgroundLuma{0};
+ std::atomic<unsigned> cueRenders{0},missingCueRenders{0};
+};
+static void firstCueRendered(void *data){
+ auto *sample=static_cast<FirstCueSample*>(data);
+ const auto start=sample->transitionAt.load(),pts=obs_get_video_frame_time();
+ if(!start||pts<start)return;
+ ++sample->cueRenders;
+ if(!obs_source_get_width(sample->clip))++sample->missingCueRenders;
+}
+static void addFadeBackground(obs_scene_t *scene){
+ obs_video_info vi={};obs_get_video_info(&vi);
+ auto *settings=obs_data_create();
+ obs_data_set_int(settings,"width",vi.base_width);obs_data_set_int(settings,"height",vi.base_height);
+ obs_data_set_int(settings,"color",0xffffffff);
+ auto *source=obs_source_create_private("color_source_v3","First cue test background",settings);
+ obs_data_release(settings);
+ obs_scene_add(scene,source);obs_source_release(source);
+}
+static void firstCueOutput(void *data,video_data *frame){
+ auto *sample=static_cast<FirstCueSample*>(data);
+ const auto start=sample->transitionAt.load();
+ unsigned luma=0;
+ for(unsigned y=0;y<36;++y)for(unsigned x=0;x<64;++x)
+  luma+=frame->data[0][y*frame->linesize[0]+x];
+ if(!start||frame->timestamp<start){sample->backgroundLuma=luma/(64*36);return;}
+ ++sample->outputFrames;
+ if(luma<20*64*36){
+  ++sample->darkFrames;
+  blog(LOG_INFO,"[FIRST-CUE] dark_ms=%.2f",double(frame->timestamp-start)/1e6);
+ }
+}
+static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media,obs_sceneitem_t *item){
+ const bool script=qEnvironmentVariableIsSet("FILTER_TEST_READYTOCUE");
+ const bool cut=qEnvironmentVariableIsSet("FILTER_TEST_LOOP_CUT");
+ const bool early=qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE_EARLY");
+ auto sample=std::make_shared<FirstCueSample>();
+ sample->clip=clip;
+ obs_video_info vi={};obs_get_video_info(&vi);
+ vec2 bounds={float(vi.base_width),float(vi.base_height)};
+ obs_sceneitem_set_bounds_type(item,OBS_BOUNDS_STRETCH);obs_sceneitem_set_bounds(item,&bounds);
+ if(!script)obs_source_add_audio_capture_callback(clip,captureAudio,nullptr);
+ const auto emptyHash=clipHash(clip);
+ video_scale_info format={};format.format=VIDEO_FORMAT_NV12;format.width=64;format.height=36;
+ obs_add_raw_video_callback(&format,firstCueOutput,sample.get());
+ obs_add_main_rendered_callback(firstCueRendered,sample.get());
+ auto *timer=new QTimer(qApp);
+ QObject::connect(timer,&QTimer::timeout,[=]{
+  const auto now=os_gettime_ns();
+  const auto hash=clipHash(clip);
+  if(!sample->shownAt&&hash!=emptyHash){sample->shownAt=now;sample->shownHash=hash;}
+  const auto state=obs_source_media_get_state(clip);
+  const bool ready=script?state==OBS_MEDIA_STATE_PAUSED&&hash!=emptyHash:
+                         state==OBS_MEDIA_STATE_STOPPED&&obs_source_get_width(clip)&&previewReady(clip);
+  if(!ready&&!(early&&sample->shownAt)&&now-sample->selectedAt<1800000000ull)return;
+  timer->stop();timer->deleteLater();
+  blog(LOG_INFO,"[FIRST-CUE] shown_ms=%.2f ready_ms=%.2f first=%llu settled=%llu noise=%d",
+       sample->shownAt?double(sample->shownAt-sample->selectedAt)/1e6:-1.0,double(now-sample->selectedAt)/1e6,
+       (unsigned long long)sample->shownHash,(unsigned long long)hash,previewNoise.load());
+  if(early)check(!ready&&sample->shownAt,"Transition requested after the first picture and before Stop settles");
+  else check(ready&&sample->shownAt&&sample->shownHash==hash,"First visible preview picture matches the settled frame-zero cue");
+  if(!script)check(previewNoise==0,"Cold frame-zero preparation stays silent");
+  QTimer::singleShot(early?0:100,[=]{
+   watchPreview=false;
+   const auto background=sample->backgroundLuma.load();
+   blog(LOG_INFO,"[FADE-PROBE] last outgoing luma=%u",background);
+   check(background>220,"Outgoing program has the white reference background");
+   sample->transitionAt=os_gettime_ns();
+   obs_frontend_preview_program_trigger_transition();
+   const auto transitionMs=obs_frontend_get_transition_duration();
+   QTimer::singleShot(cut?500:transitionMs+300,[=]{
+    obs_remove_raw_video_callback(firstCueOutput,sample.get());
+    obs_remove_main_rendered_callback(firstCueRendered,sample.get());
+    const auto frames=sample->outputFrames.load(),dark=sample->darkFrames.load();
+    blog(LOG_INFO,"[FIRST-CUE] transition=%s frames=%u black=%u",cut?"cut":"fade",frames,dark);
+    const auto cueRenders=sample->cueRenders.load(),missing=sample->missingCueRenders.load();
+    blog(LOG_INFO,"[FADE-PROBE] cue render samples=%u missing=%u",cueRenders,missing);
+    check(cueRenders>0&&missing==0,"Incoming cue retains a renderable frame through decoder handoff");
+    check(frames>4&&dark==0,"Actual transition output contains no black frames");
+    check(obs_source_media_get_state(clip)==OBS_MEDIA_STATE_PLAYING&&clipHash(clip)!=hash,
+          "Program plays video after the frame-zero cue");
+    if(!script){check(programSound>0,"Program audio starts after the frame-zero cue");obs_source_remove_audio_capture_callback(clip,captureAudio,nullptr);}
+    obs_frontend_set_current_preview_scene(obs_scene_get_source(blank));
+    obs_frontend_preview_program_trigger_transition();
+    QTimer::singleShot(cut?700:transitionMs+100,[=]{finish(clip,blank,media);});
+   });
+  });
+ });
+ timer->setTimerType(Qt::PreciseTimer);
+ timer->start(10);
+ sample->selectedAt=os_gettime_ns();
+ obs_frontend_set_current_preview_scene(obs_scene_get_source(media));
+}
 static void previewAudioVisit(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media,int remaining){
  obs_frontend_set_current_preview_scene(obs_scene_get_source(blank));
  QTimer::singleShot(150,[clip,blank,media,remaining]{obs_frontend_set_current_preview_scene(obs_scene_get_source(media));
@@ -352,12 +449,28 @@ static void realCut(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media){
 static void previewPlayTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media){
  const auto still=clipHash(clip);
  const auto target=qEnvironmentVariableIsSet("FILTER_TEST_LONG")?9625:rangeMode?500:0;
- check(previewReady(clip,target),"Preview begins on a paused cue");
+ check(previewReady(clip,target),"Preview begins on a still cue");
  obs_source_add_audio_capture_callback(clip,captureAudio,nullptr);
  previewNoise=0;
- obs_source_media_play_pause(clip,false);
- QTimer::singleShot(700,[clip,blank,media,still,target]{
-  check(obs_source_media_get_state(clip)==OBS_MEDIA_STATE_PLAYING&&clipHash(clip)!=still,"Manual Play advances video in preview");
+ if(obs_source_media_get_state(clip)==OBS_MEDIA_STATE_STOPPED)
+  obs_source_media_restart(clip);
+ else
+  obs_source_media_play_pause(clip,false);
+ auto *samples=new QTimer(qApp);
+ auto advances=std::make_shared<unsigned>(0);
+ samples->setTimerType(Qt::PreciseTimer);
+ QObject::connect(samples,&QTimer::timeout,[clip,advances,last=still]()mutable{
+  if(obs_source_media_get_state(clip)!=OBS_MEDIA_STATE_PLAYING)return;
+  const auto picture=clipHash(clip);
+  if(picture!=last){++*advances;last=picture;}
+ });
+ samples->start(33);
+ QTimer::singleShot(700,[clip,blank,media,still,target,samples,advances]{
+  samples->stop();samples->deleteLater();
+  const auto state=obs_source_media_get_state(clip);
+  blog(LOG_INFO,"[FILTER-UI] Manual Play observation state=%d time=%lld picture_changes=%u",
+       state,(long long)obs_source_media_get_time(clip),*advances);
+  check(state==OBS_MEDIA_STATE_PLAYING&&*advances>=2,"Manual Play advances video in preview");
   check(previewNoise==0,"Manual preview playback stays silent");
   obs_source_media_play_pause(clip,true);
   QTimer::singleShot(200,[clip,blank,media,still,target]{
@@ -463,6 +576,9 @@ static void run(){
  standbyMode=(qEnvironmentVariableIntValue("FILTER_TEST_STANDBY")==1);standbyIn=(qEnvironmentVariableIntValue("FILTER_TEST_STANDBY_IN")==1);
  auto *settings=obs_data_create();obs_data_set_string(settings,"local_file",(editorMode||standbyMode)?((qEnvironmentVariableIntValue("FILTER_TEST_FRACTIONAL")==1)?TEST_FRACTIONAL_FILE:(qEnvironmentVariableIntValue("FILTER_TEST_WEBM")==1)?TEST_EDITOR_WEBM_FILE:TEST_EDITOR_FILE):((qEnvironmentVariableIntValue("FILTER_TEST_WEBM")==1)?TEST_WEBM_FILE:TEST_FILE));
  obs_data_set_bool(settings,"is_local_file",true);obs_data_set_bool(settings,"clear_on_media_end",false);
+ const bool firstCue=qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE");
+ const bool scriptCue=firstCue&&qEnvironmentVariableIsSet("FILTER_TEST_READYTOCUE");
+ if(scriptCue)obs_data_set_bool(settings,"restart_on_activate",true);
  if(editorMode||qEnvironmentVariableIsSet("FILTER_TEST_LOOP"))obs_data_set_bool(settings,"looping",true);
  const auto realFile=qEnvironmentVariable("FILTER_TEST_REAL_FILE").toUtf8();
  if(!realFile.isEmpty())obs_data_set_string(settings,"local_file",realFile.constData());
@@ -477,7 +593,7 @@ static void run(){
   obs_data_set_double(rangeSettings,"in_seconds",trimmed?0.0:9.625);
   obs_data_set_double(rangeSettings,"out_seconds",qEnvironmentVariableIsSet("FILTER_TEST_EXTENDED")?35.0:qEnvironmentVariableIsSet("FILTER_TEST_LONG")?15.0:trimmed?1.125:10.75);
  }
- auto *control=obs_source_create("sunjoo_media_cue_control","Cue Control",rangeSettings,nullptr);obs_data_release(rangeSettings);
+ auto *control=scriptCue?nullptr:obs_source_create("sunjoo_media_cue_control","Cue Control",rangeSettings,nullptr);obs_data_release(rangeSettings);
  if(clip&&control){
   if(qEnvironmentVariableIsSet("FILTER_TEST_NATIVE_RESTART"))obs_source_set_enabled(control,false);
   obs_source_filter_add(clip,control);
@@ -503,8 +619,12 @@ static void run(){
   for(auto *s:batch)obs_source_add_audio_capture_callback(s,captureAudio,nullptr);
  }
  obs_video_info vi={};obs_get_video_info(&vi);vec2 scale={};scale.x=scale.y=std::min(float(vi.base_width)/320,float(vi.base_height)/180);obs_sceneitem_set_scale(item,&scale);
+ // Studio Mode duplicates the program scene on entry. The fixture must be
+ // complete before the copy so the outgoing side of the Fade really is white.
+ if(firstCue)addFadeBackground(blank);
  obs_frontend_set_preview_program_mode(false);obs_frontend_set_current_scene(obs_scene_get_source(blank));
- obs_frontend_set_preview_program_mode(true);obs_frontend_set_current_preview_scene(obs_scene_get_source(media));
+ obs_frontend_set_preview_program_mode(true);
+ if(!firstCue)obs_frontend_set_current_preview_scene(obs_scene_get_source(media));
  if(!batch.empty()){
   auto *timer=new QTimer(qApp);
   const auto start=os_gettime_ns();
@@ -564,7 +684,10 @@ static void run(){
  }
  obs_frontend_source_list list={};obs_frontend_get_transitions(&list);
  for(size_t i=0;i<list.sources.num;++i)if(!strcmp(obs_source_get_id(list.sources.array[i]),realFile.isEmpty()&&!qEnvironmentVariableIsSet("FILTER_TEST_LOOP_CUT")?"fade_transition":"cut_transition"))obs_frontend_set_current_transition(list.sources.array[i]);
- obs_frontend_source_list_free(&list);obs_frontend_set_transition_duration(600);
+ obs_frontend_source_list_free(&list);
+ const int fadeDuration=qEnvironmentVariableIntValue("FILTER_TEST_FADE_DURATION");
+ obs_frontend_set_transition_duration(firstCue&&fadeDuration>0?fadeDuration:600);
+ if(firstCue){firstCueTest(clip,blank,media,item);return;}
  if(!realFile.isEmpty()&&!qEnvironmentVariableIsSet("FILTER_TEST_PREVIEW_CONTROLS")){
   scale.x=scale.y=1;
   obs_sceneitem_set_scale(item,&scale);

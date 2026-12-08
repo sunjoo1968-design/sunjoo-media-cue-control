@@ -1,4 +1,6 @@
-# Sunjoo Media Cue Control 0.8.11
+# Sunjoo Media Cue Control 0.8.12
+
+프리뷰에서 0초 첫 프레임이 이미 준비된 영상은 다시 대기할 때 그 프레임을 먼저 무음으로 표시합니다. 첫 화면이 나온 직후 Cut 또는 Fade를 실행하면, 디코더가 다시 시작되는 동안 첫 프레임을 표시합니다.
 
 장면 구성과 소스 표시가 그대로면 필터가 장면 탐색 결과를 재사용합니다. 전환이나 눈 아이콘 변경 신호가 오면 다시 확인하며, 안정 상태에서는 약 0.5초마다 재확인합니다.
 
@@ -21,7 +23,7 @@ OBS 33.0.0 / 30fps에서 메디힐 영상의 9.625~15.000초와 9.625~35.000초�
 
 포터블 설치는 OBS를 종료한 뒤 OBS 32용 ZIP의 `obs-plugins` 또는 OBS 33용 ZIP의 `plugins`를 해당 OBS 루트에 합칩니다.
 
-1. 사용 중인 OBS 버전에 맞는 ZIP 전체를 압축 해제합니다. OBS 33.0.0용과 OBS 32.2.2 기준 빌드를 구분했습니다.
+1. 사용 중인 OBS 버전에 맞는 ZIP 전체를 압축 해제합니다. OBS 33.0.3과 OBS 32.2.2 기준 빌드를 구분했습니다.
 2. OBS를 종료하고 `Install-SunjooMediaCueControl.cmd`를 관리자 권한으로 실행합니다. 기본 설치 경로는 `C:\Program Files\obs-studio`입니다.
 3. 다른 경로나 포터블 OBS는 관리자 PowerShell에서 `& .\Install.ps1 -ObsRoot 'D:\OBS'`처럼 지정합니다. OBS 33용은 ProgramData 플러그인 경로에 설치합니다.
 4. OBS를 실행하고 **스튜디오 모드**를 켭니다.
@@ -29,7 +31,7 @@ OBS 33.0.0 / 30fps에서 메디힐 영상의 9.625~15.000초와 9.625~35.000초�
 6. 해당 소스 → **필터** → **오디오/비디오 필터**의 `+` → **Sunjoo Media Cue Control**을 선택합니다. 각 미디어 소스에 하나씩 추가합니다.
 7. 장면을 프리뷰에 올리고 In 지점 준비가 완료된 뒤 전환합니다. 처음 추가했을 때는 In 0 / Out 0으로 전체 영상을 재생합니다.
 
-필터 속성·구간 편집창·DLL 버전 정보에 **SunjooAn / 0.8.11 / 대상 OBS 버전**을 표시합니다. 기존 버전과 필터 ID가 같아 업데이트 시 장면의 필터와 저장한 In/Out을 그대로 사용합니다.
+필터 속성·구간 편집창·DLL 버전 정보에 **SunjooAn / 0.8.12 / 대상 OBS 버전**을 표시합니다. 기존 버전과 필터 ID가 같아 업데이트 시 장면의 필터와 저장한 In/Out을 그대로 사용합니다.
 
 ## 프로그램에서 정지하고 방송 시작 전 대기
 
@@ -136,7 +138,7 @@ OBS 33은 `plugins/sunjoo-media-cue-filter/{DLL,data/manifest.json}`, OBS 32는 
 Visual Studio 2022 C++ Build Tools, CMake 3.28+, 대상 OBS 소스 SDK/import library, OBS에 맞는 Qt 6 SDK, FFmpeg 8 shared SDK가 필요합니다. 런타임 DLL은 OBS가 제공합니다.
 
 ```powershell
-& .\scripts\Build.ps1 -ObsMajor 33 -ObsSdk 'D:\SDK\obs-studio-33.0.0' -ObsImports 'D:\SDK\obs33-imports' -FFmpegSdk 'D:\SDK\obs-deps' -QtSdk 'D:\SDK\qt6'
+& .\scripts\Build.ps1 -ObsMajor 33 -ObsSdk 'D:\SDK\obs-studio-33.0.3' -ObsImports 'D:\SDK\obs33-imports' -FFmpegSdk 'D:\SDK\obs-deps' -QtSdk 'D:\SDK\qt6'
 ```
 
 32용은 32.2.2 SDK/import library와 `-ObsMajor 32`를 지정합니다. OBS DLL로 import library를 준비해야 하면 `scripts/Prepare-Imports.ps1`를 참고하세요. UI 검사 보조 모듈은 기본 빌드에서 제외하며 배포하지 않습니다.
