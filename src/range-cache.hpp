@@ -14,6 +14,7 @@ struct Video {
  std::unique_ptr<obs_source_frame,DestroyFrame> frame;
 };
 struct Cache {
+ int64_t endMs=0;
  std::vector<Video> video;
  std::vector<float> audio[2];
  uint32_t rate=0,channels=0;

@@ -2,6 +2,7 @@
 #include "range-cache.hpp"
 #include "preview-decoder.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <stdexcept>
@@ -78,6 +79,15 @@ std::shared_ptr<Cache> prepare(const std::string &path,int64_t in,int64_t out,st
   const int v=state.v,a=state.a;
   if(v<0)return {};
   const auto *video=reader.format->streams[v];
+  // A two-second 1080p30 I420 cue alone needs ~178 MiB. Keep just
+  // the first window when the entire cue cannot fit the shared budget.
+  if(poster&&out-in>windowMs){
+   const auto *p=video->codecpar;
+   const double fps=av_q2d(av_guess_frame_rate(reader.format,reader.format->streams[v],nullptr));
+   const double frames=std::ceil((out-in)*fps/1000.0)+1;
+   const double estimate=frames*p->width*p->height*1.5+(out-in)*384.0;
+   if(!std::isfinite(estimate)||fps<=0||estimate>memoryLimit-reserved.load())out=in+windowMs;
+  }
   openDecoder(reader.video,video);
   if(a>=0)openDecoder(reader.audio,reader.format->streams[a]);
  }else if(state.next!=in)throw std::logic_error("Noncontiguous cue windows");
@@ -98,6 +108,7 @@ std::shared_ptr<Cache> prepare(const std::string &path,int64_t in,int64_t out,st
   }
  }
  auto cache=std::make_shared<CacheStorage>();
+ cache->endMs=out;
  bool videoDone=false,audioDone=a<0;
  auto consume=[&](const AVFrame &f,int index){
    if(f.best_effort_timestamp==AV_NOPTS_VALUE)throw std::runtime_error("Missing range timestamp");

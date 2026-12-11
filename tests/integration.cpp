@@ -1,4 +1,6 @@
 #include <obs.h>
+#include <algorithm>
+#include <cstdlib>
 #include <util/platform.h>
 #include <graphics/vec4.h>
 #include <atomic>
@@ -50,6 +52,124 @@ int main(int argc,char **argv){
  auto open=[&](std::filesystem::path dll,std::filesystem::path data){obs_module_t *m=nullptr;bool ok=obs_open_module(&m,dll.string().c_str(),data.string().c_str())==MODULE_SUCCESS&&obs_init_module(m);check(ok,dll.filename().string().c_str());return ok;};
  auto module=[&](const char *name){auto dir=runtime/"core"/name;if(std::filesystem::exists(dir))return open(dir/(std::string(name)+".dll"),dir/"data");return open(runtime/"obs-plugins/64bit"/(std::string(name)+".dll"),runtime/"data/obs-plugins"/name);};
  if(!module("obs-ffmpeg")||!module("obs-transitions")||!open(plugin,fixtures)){obs_shutdown();return 1;}
+ if(std::getenv("CUE_RANGE_BUDGET_TEST")){
+  auto *scene=obs_scene_create("HD range"),*blank=obs_scene_create("Blank");
+  auto *cut=obs_source_create_private("cut_transition","Range Cut",nullptr);
+  obs_transition_set(cut,obs_scene_get_source(blank));obs_set_output_source(0,cut);
+  auto clip=make(scene,fixtures/"stress-hd.mp4","HD range clip");
+  auto *settings=obs_data_create();
+  obs_data_set_double(settings,"in_seconds",0.5);
+  obs_data_set_double(settings,"out_seconds",2.0);
+  obs_source_update(clip.filter,settings);obs_data_release(settings);
+  auto bytes=[&]{
+   calldata_t data={};
+   proc_handler_call(obs_source_get_proc_handler(clip.filter),"cue_metrics",&data);
+   auto count=calldata_int(&data,"range_cache_bytes");calldata_free(&data);return count;
+  };
+  auto status=[&]{
+   auto *props=obs_source_properties(clip.filter);
+   std::string s=obs_property_description(obs_properties_get(props,"status"));
+   obs_properties_destroy(props);return s;
+  };
+  preview=obs_scene_get_source(scene);obs_source_inc_showing(preview);
+  obs_source_add_audio_capture_callback(clip.source,audio,nullptr);
+  check(until([&]{return bytes()>0&&status().find("프리뷰 대기")!=std::string::npos;},3500),
+        "HD 1.5 second cue prepares within budget");
+  auto head=bytes(),peak=head;
+  check(head>0&&head<32*1024*1024&&audioSamples==0,"Only a silent 250 ms head is retained");
+  auto last=render(clip.source);
+  obs_transition_start(cut,OBS_TRANSITION_MODE_AUTO,0,preview);
+  unsigned changes=0;
+  bool native=false;
+  for(int i=0;i<45;++i){
+   sleep(40);
+   peak=std::max(peak,bytes());
+   native|=obs_source_media_get_state(clip.source)==OBS_MEDIA_STATE_PLAYING;
+   auto current=render(clip.source);
+   if(current!=last)++changes;
+   last=std::move(current);
+  }
+  printf("CACHE head=%lld peak=%lld changes=%u native=%d audio=%d\n",(long long)head,(long long)peak,changes,native,audioSamples.load());
+  check(peak>head&&peak<=96*1024*1024&&!native&&changes>=15&&audioSamples>1000,"HD Cut advances video and audio within shared budget");
+  const auto sound=audioSamples.load();
+  sleep(220);
+  check(status().find("Out 도달")!=std::string::npos&&render(clip.source)==last&&sound==audioSamples,"Out holds the last image silently");
+  obs_source_remove_audio_capture_callback(clip.source,audio,nullptr);
+  obs_source_dec_showing(preview);preview=nullptr;
+  obs_set_output_source(0,nullptr);obs_source_release(cut);
+  obs_source_release(clip.filter);obs_source_release(clip.source);
+  obs_canvas_scene_remove(scene);obs_scene_release(scene);obs_canvas_scene_remove(blank);obs_scene_release(blank);
+  obs_wait_for_destroy_queue();obs_shutdown();check(bnum_allocs()==0,"Range shutdown releases OBS allocations");
+  printf("COMPLETE passes=%d failures=%d\n",passes,fails);return fails?1:0;
+ }
+ if(const char *count=std::getenv("CUE_FIRST_PLAY_RUNS")){
+  const int runs=std::atoi(count);
+  if(runs<1||runs>1000){obs_shutdown();return 2;}
+  std::vector<uint8_t> reference[2];
+  for(int n=0;n<runs;++n){
+   auto *scene=obs_scene_create("Fresh preview");
+   auto *settings=obs_data_create();
+   const int format=n%2;
+   const bool close=(n/2)%2,early=(n/4)%2;
+   const auto file=fixtures/(format?"cue-test.webm":"cue-test.mp4");
+   obs_data_set_bool(settings,"is_local_file",true);
+   obs_data_set_string(settings,"local_file",file.u8string().c_str());
+   obs_data_set_bool(settings,"restart_on_activate",true);
+   obs_data_set_bool(settings,"close_when_inactive",close);
+   obs_data_set_bool(settings,"clear_on_media_end",false);
+   auto *source=obs_source_create("ffmpeg_source","Fresh media",settings,nullptr);
+   obs_data_release(settings);
+   auto *filter=obs_source_create("sunjoo_media_cue_control","Cue Control",nullptr,nullptr);
+   if(!source||!filter)return 2;
+   obs_source_filter_add(source,filter);
+   obs_scene_add(scene,source);
+   unexpectedPreviewSamples=0;
+   obs_source_add_audio_capture_callback(source,strictAudio,nullptr);
+   preview=obs_scene_get_source(scene);
+   const auto start=os_gettime_ns();
+   obs_source_inc_showing(preview);
+   std::vector<uint8_t> first;
+   const bool seen=until([&]{
+    if(!obs_source_get_width(source))return false;
+    first=render(source);
+    return std::any_of(first.begin(),first.end(),[](uint8_t b){return b!=0;});
+   },2000);
+   const auto shown=(os_gettime_ns()-start)/1000000;
+   if(seen&&reference[format].empty())reference[format]=first;
+   const bool settled=early||until([&]{
+    if(obs_source_media_get_state(source)!=OBS_MEDIA_STATE_STOPPED)return false;
+    auto *props=obs_source_properties(filter);
+    std::string status=obs_property_description(obs_properties_get(props,"status"));
+    obs_properties_destroy(props);
+    return status.find("프리뷰 대기")!=std::string::npos;
+   },1800);
+   const bool correct=seen&&first==reference[format]&&render(source)==first;
+   if(obs_source_media_get_state(source)==OBS_MEDIA_STATE_PAUSED)obs_source_media_play_pause(source,false);
+   else obs_source_media_restart(source);
+   int changes=0,late=0;
+   auto last=first;
+   for(int i=0;i<17;++i){
+    // A headless libobs host has no preview display. Pump it between
+    // samples so the async texture is consumed on every video tick.
+    sleep(40);
+    auto image=render(source);
+    if(image!=last){++changes;if(i>=10)++late;}
+    last=std::move(image);
+   }
+   const auto cursor=obs_source_media_get_time(source);
+   const bool ok=correct&&settled&&changes>=6&&late>=2&&cursor>300&&
+    obs_source_media_get_state(source)==OBS_MEDIA_STATE_PLAYING&&!unexpectedPreviewSamples;
+   printf("PLAY n=%d webm=%d close=%d early=%d shown_ms=%llu correct=%d settled=%d changes=%d late=%d cursor=%lld noise=%d ok=%d\n",
+    n+1,format,close,early,(unsigned long long)shown,correct,settled,changes,late,(long long)cursor,unexpectedPreviewSamples.load(),ok);
+   check(ok,"Fresh source first Play advances throughout the observation");
+   obs_source_remove_audio_capture_callback(source,strictAudio,nullptr);
+   obs_source_dec_showing(preview);preview=nullptr;
+   obs_canvas_scene_remove(scene);obs_scene_release(scene);
+   obs_source_release(filter);obs_source_release(source);obs_wait_for_destroy_queue();
+  }
+  obs_shutdown();check(bnum_allocs()==0,"Fresh Play shutdown releases OBS allocations");
+  printf("COMPLETE runs=%d failures=%d\n",runs,fails);return fails?1:0;
+ }
  // Reproduce audio arriving on the decoder thread before the graphics tick
  // updates a newly visible filter. Hold graphics to make that window deterministic.
  obs_enter_graphics();

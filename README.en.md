@@ -1,10 +1,11 @@
-# Sunjoo Media Cue Control 0.8.12
+# Sunjoo Media Cue Control 0.8.13
 
 [한국어](README.md) · Author: **SunjooAn** · Windows x64 · GPL-2.0-or-later
 
 An OBS Studio filter for the built-in **Media Source**. Drag a local video into OBS as usual, then add **Sunjoo Media Cue Control** as an audio/video filter.
 
 - Studio preview: hold the first frame, or the configured In point, silently.
+- On the first preview, OBS displays the first available frame silently while the filter prepares Play. Changing the file or decoder settings invalidates the saved frame.
 - When a frame-zero still is already prepared, show it immediately on preview re-entry and restore it during decoder restart at the start of a Cut or Fade.
 - Program entry: start playback when the transition begins.
 - With looping enabled, Program repeats the selected In/Out range. With looping disabled, Out or EOF: hold the final picture silently. Play starts a new pass from the beginning/In. Ordinary Pause resumes in place.
@@ -23,8 +24,8 @@ Download the ZIP matching your OBS version from [Releases](https://github.com/su
 
 | Package | Tested target |
 |---|---|
-| `OBS32-SunjooMediaCueControl-0.8.12-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
-| `OBS33-SunjooMediaCueControl-0.8.12-Windows-x64.zip` | OBS Studio 33.0.3, Windows x64 |
+| `OBS32-SunjooMediaCueControl-0.8.13-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
+| `OBS33-SunjooMediaCueControl-0.8.13-Windows-x64.zip` | OBS Studio 33.0.3, Windows x64 |
 
 1. Close OBS and extract the complete ZIP.
 2. Run `Install-SunjooMediaCueControl.cmd` as administrator.
@@ -46,7 +47,7 @@ The waveform uses the maximum absolute amplitude across channels, preserving opp
 
 ## Validation and limitations
 
-The corrected OBS 32.2.2 transition test captured 274 output frames in 11 MP4 and WebM Cut and Fade runs. It recorded no black output frames or missing media frames. First Play, Pause and Stop passed 10 repeated runs on OBS 32.2.2 and 8 on OBS 33.0.3. See the [0.8.12 release and validation notes](RELEASE-0.8.12.md).
+On OBS 32.2.2 and 33.0.3, median time to first picture fell from 490 to 85 ms in six paired tests. First Play passed 100 times per version. Across 18 Cut and Fade runs, none of 372 output frames were black. One OBS 33 WebM standby sample differed before Cut. All 558 follow-up render samples matched. See the [0.8.13 validation notes](RELEASE-0.8.13.md).
 
 See [0.8.2 performance and playback results](PERFORMANCE-0.8.2.md) for that earlier build. The earlier 0.8.0 binaries passed **1046 checks** across OBS 32.2.2 and 33.0.0. Tests used real libobs, D3D11, native media sources, CUT/fade transitions and Qt editor windows. The practical load test used 64 filtered media sources with four 1080p videos playing and local 1080p60 H.264/AAC recording. See [validation](VALIDATION.md), [structured results](validation-summary.json) and [broadcast review](BROADCAST-REVIEW.md).
 

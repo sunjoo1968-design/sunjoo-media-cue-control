@@ -68,6 +68,13 @@ static void finish(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media){
 struct FirstCueSample {
  obs_source_t *clip=nullptr;
  uint64_t selectedAt=0,shownAt=0,shownHash=0;
+ uint64_t base=0,peak=0,readyAt=0;
+ os_cpu_usage_info_t *cpu=nullptr;
+ unsigned changed=0;
+ std::atomic<bool> seen{false};
+ bool sampleRendered=false;
+ std::atomic<unsigned> renderedPictures{0},renderedChanges{0};
+ std::atomic<unsigned> standbyMissing{0};
  std::atomic<uint64_t> transitionAt{0};
  std::atomic<unsigned> outputFrames{0},darkFrames{0},backgroundLuma{0};
  std::atomic<unsigned> cueRenders{0},missingCueRenders{0};
@@ -75,7 +82,17 @@ struct FirstCueSample {
 static void firstCueRendered(void *data){
  auto *sample=static_cast<FirstCueSample*>(data);
  const auto start=sample->transitionAt.load(),pts=obs_get_video_frame_time();
- if(!start||pts<start)return;
+ if(!start||pts<start){
+  if(!start&&sample->seen){
+   if(!obs_source_get_width(sample->clip))++sample->standbyMissing;
+   if(sample->sampleRendered){
+    const auto picture=clipHash(sample->clip);
+    ++sample->renderedPictures;
+    if(picture!=sample->shownHash)++sample->renderedChanges;
+   }
+  }
+  return;
+ }
  ++sample->cueRenders;
  if(!obs_source_get_width(sample->clip))++sample->missingCueRenders;
 }
@@ -105,7 +122,9 @@ static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *medi
  const bool script=qEnvironmentVariableIsSet("FILTER_TEST_READYTOCUE");
  const bool cut=qEnvironmentVariableIsSet("FILTER_TEST_LOOP_CUT");
  const bool early=qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE_EARLY");
+ const bool bench=qEnvironmentVariableIsSet("FILTER_TEST_CUE_BENCH");
  auto sample=std::make_shared<FirstCueSample>();
+ sample->sampleRendered=qEnvironmentVariableIsSet("FILTER_TEST_RENDER_CHECK");
  sample->clip=clip;
  obs_video_info vi={};obs_get_video_info(&vi);
  vec2 bounds={float(vi.base_width),float(vi.base_height)};
@@ -119,21 +138,50 @@ static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *medi
  QObject::connect(timer,&QTimer::timeout,[=]{
   const auto now=os_gettime_ns();
   const auto hash=clipHash(clip);
-  if(!sample->shownAt&&hash!=emptyHash){sample->shownAt=now;sample->shownHash=hash;}
+  if(!sample->shownAt&&hash!=emptyHash){sample->shownAt=now;sample->shownHash=hash;sample->seen=true;}
+  if(sample->shownAt&&sample->shownHash!=hash){
+   if(++sample->changed<=3)blog(LOG_INFO,"[CUE-CHECK] poll_ms=%.2f empty=%d width=%u state=%d",
+     double(now-sample->selectedAt)/1e6,hash==emptyHash,obs_source_get_width(clip),int(obs_source_media_get_state(clip)));
+  }
   const auto state=obs_source_media_get_state(clip);
   const bool ready=script?state==OBS_MEDIA_STATE_PAUSED&&hash!=emptyHash:
                          state==OBS_MEDIA_STATE_STOPPED&&obs_source_get_width(clip)&&previewReady(clip);
-  if(!ready&&!(early&&sample->shownAt)&&now-sample->selectedAt<1800000000ull)return;
+  if(ready&&!sample->readyAt)sample->readyAt=now;
+  if(bench){
+   sample->peak=std::max(sample->peak,os_get_proc_resident_size());
+   if(now-sample->selectedAt<1200000000ull)return;
+   blog(LOG_INFO,"[AB] prep_cpu=%.3f peak_delta=%.2f changed=%u at1200_ready=%d",os_cpu_usage_info_query(sample->cpu),
+        (double(sample->peak)-sample->base)/1048576,sample->changed,ready);
+  }else if(!ready&&!(early&&sample->shownAt)&&now-sample->selectedAt<1800000000ull)return;
   timer->stop();timer->deleteLater();
   blog(LOG_INFO,"[FIRST-CUE] shown_ms=%.2f ready_ms=%.2f first=%llu settled=%llu noise=%d",
-       sample->shownAt?double(sample->shownAt-sample->selectedAt)/1e6:-1.0,double(now-sample->selectedAt)/1e6,
+       sample->shownAt?double(sample->shownAt-sample->selectedAt)/1e6:-1.0,sample->readyAt?double(sample->readyAt-sample->selectedAt)/1e6:-1.0,
        (unsigned long long)sample->shownHash,(unsigned long long)hash,previewNoise.load());
   if(early)check(!ready&&sample->shownAt,"Transition requested after the first picture and before Stop settles");
   else check(ready&&sample->shownAt&&sample->shownHash==hash,"First visible preview picture matches the settled frame-zero cue");
   if(!script)check(previewNoise==0,"Cold frame-zero preparation stays silent");
-  QTimer::singleShot(early?0:100,[=]{
+  const int holdMs=std::clamp(qEnvironmentVariableIntValue("FILTER_TEST_IDLE_MS"),2000,60000);
+  QTimer::singleShot(bench?holdMs:early?0:100,[=]{
+   if(bench){
+    const auto cpu=os_cpu_usage_info_query(sample->cpu);
+    os_cpu_usage_info_destroy(sample->cpu);
+    const auto resident=os_get_proc_resident_size();
+    const bool same=clipHash(clip)==sample->shownHash;
+    blog(LOG_INFO,"[AB] idle_cpu=%.3f resident_mib=%.2f idle_delta=%.2f same_at_end=%d noise=%d no_width=%u",
+         cpu,double(resident)/1048576,(double(resident)-sample->base)/1048576,same,previewNoise.load(),sample->standbyMissing.load());
+    check(same&&!sample->changed&&!sample->standbyMissing&&previewNoise==0,"Standby picture remains present, unchanged and silent");
+    if(sample->sampleRendered){
+     blog(LOG_INFO,"[CUE-CHECK] rendered=%u changed=%u",sample->renderedPictures.load(),sample->renderedChanges.load());
+     check(sample->renderedPictures>=30&&!sample->renderedChanges,"Every rendered standby picture matches the initial image");
+    }
+   }
    watchPreview=false;
    const auto background=sample->backgroundLuma.load();
+   auto *output=obs_get_output_source(0);
+   const float progress=output?obs_transition_get_time(output):-1.0f;
+   obs_source_release(output);
+   blog(LOG_INFO,"[FADE-PROBE] prior transition progress=%.4f",progress);
+   check(progress==0.0f||progress>=1.0f,"Studio Mode accepts a new transition");
    blog(LOG_INFO,"[FADE-PROBE] last outgoing luma=%u",background);
    check(background>220,"Outgoing program has the white reference background");
    sample->transitionAt=os_gettime_ns();
@@ -159,6 +207,7 @@ static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *medi
  });
  timer->setTimerType(Qt::PreciseTimer);
  timer->start(10);
+ if(bench){sample->base=sample->peak=os_get_proc_resident_size();sample->cpu=os_cpu_usage_info_start();}
  sample->selectedAt=os_gettime_ns();
  obs_frontend_set_current_preview_scene(obs_scene_get_source(media));
 }
@@ -577,6 +626,7 @@ static void run(){
  auto *settings=obs_data_create();obs_data_set_string(settings,"local_file",(editorMode||standbyMode)?((qEnvironmentVariableIntValue("FILTER_TEST_FRACTIONAL")==1)?TEST_FRACTIONAL_FILE:(qEnvironmentVariableIntValue("FILTER_TEST_WEBM")==1)?TEST_EDITOR_WEBM_FILE:TEST_EDITOR_FILE):((qEnvironmentVariableIntValue("FILTER_TEST_WEBM")==1)?TEST_WEBM_FILE:TEST_FILE));
  obs_data_set_bool(settings,"is_local_file",true);obs_data_set_bool(settings,"clear_on_media_end",false);
  const bool firstCue=qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE");
+ if(qEnvironmentVariableIsSet("FILTER_TEST_HD"))obs_data_set_string(settings,"local_file",TEST_HD_FILE);
  const bool scriptCue=firstCue&&qEnvironmentVariableIsSet("FILTER_TEST_READYTOCUE");
  if(scriptCue)obs_data_set_bool(settings,"restart_on_activate",true);
  if(editorMode||qEnvironmentVariableIsSet("FILTER_TEST_LOOP"))obs_data_set_bool(settings,"looping",true);
@@ -687,7 +737,15 @@ static void run(){
  obs_frontend_source_list_free(&list);
  const int fadeDuration=qEnvironmentVariableIntValue("FILTER_TEST_FADE_DURATION");
  obs_frontend_set_transition_duration(firstCue&&fadeDuration>0?fadeDuration:600);
- if(firstCue){firstCueTest(clip,blank,media,item);return;}
+ if(firstCue){
+  // Studio Mode can still be transitioning into the outgoing blank scene.
+  // Settle that setup transition BEFORE selecting the measured preview.
+  // The early test still triggers its Take immediately on the first image.
+  if(qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE_EARLY"))
+   QTimer::singleShot(750,[=]{firstCueTest(clip,blank,media,item);});
+  else firstCueTest(clip,blank,media,item);
+  return;
+ }
  if(!realFile.isEmpty()&&!qEnvironmentVariableIsSet("FILTER_TEST_PREVIEW_CONTROLS")){
   scale.x=scale.y=1;
   obs_sceneitem_set_scale(item,&scale);

@@ -22,3 +22,4 @@
 CMakeUserPresets.json
 .env
 .env.*
+/tests/verify-0813/

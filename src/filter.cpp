@@ -115,6 +115,9 @@ struct Control {
  int64_t inMs=0,outMs=0,cueIn=0,runIn=0,runOut=0;
  uint64_t revision=1,appliedRevision=0,prepareAt=0;
  std::string path;
+ std::string decodeSettings;
+ bool firstOpen=true;
+ unsigned zeroProbe=0;
  uint64_t idleAt=0,refreshRevision=0;
  std::atomic<uint64_t> parentRevision{0};
  int idlePhase=0;bool unloaded=false;
@@ -204,7 +207,7 @@ struct Control {
     auto head=std::atomic_load(&still);
     if(!head||!head->range){playingRange.reset();prepare(source,obs_source_media_get_state(source),runIn);return;}
     playingRange=head->range;
-    windowIn=runIn;windowOut=runIn+cue_range::windowMs;
+    windowIn=runIn;windowOut=head->range->endMs;
    }
    rangeSample=rangePicture=0;
    newWindow=true;
@@ -343,18 +346,60 @@ struct Control {
   const auto previousStill=std::atomic_load(&still);
   reuseStill=stillIn==target&&previousStill&&previousStill->cachedOut==outMs;
   ++captureGeneration;captureIn=target;if(!reuseStill)std::atomic_store(&still,std::shared_ptr<StillFrame>{});
-  cueIn=target;settleAt=0;zeroFallback=0;seekPending=true;warmSerial=videoSerial;
+  cueIn=target;settleAt=0;zeroFallback=0;zeroProbe=0;seekPending=true;warmSerial=videoSerial;
+  const bool fresh=std::exchange(firstOpen,false);
   waitingRestart=unloaded||state==OBS_MEDIA_STATE_ENDED||state==OBS_MEDIA_STATE_STOPPED||state==OBS_MEDIA_STATE_NONE;unloaded=false;
    if(target==0&&preloadIn==0){
     waitingRestart=false;seekPending=false;zeroFallback=3;
     showStill(source);
     stopNative(source);
    }
-  else if(waitingRestart)restartNative(source);else if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);
+  else if(fresh&&target==0&&!obs_source_active(source)&&!programHold&&
+          state==OBS_MEDIA_STATE_NONE&&!obs_source_get_width(source)&&!videoSerial){
+   // Only a new native source can prove that a preload belongs to this file.
+   // Ask for a paused seek before warming the playback clock. FFmpeg may
+   // discard this request during open, so never infer success from PAUSED.
+   restartNative(source);
+   playNative(source,true);
+   obs_source_media_set_time(source,0);
+   zeroProbe=1;
+  }else if(waitingRestart)restartNative(source);else if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);
   priming=true;armed=false;rangeEnded=false;prepareAt=os_gettime_ns();appliedRevision=revision;
  }
  void prepareTick(obs_source_t *source,bool active) {
   auto now=os_gettime_ns();auto state=obs_source_media_get_state(source);
+  if(zeroProbe){
+   if(ownRestarts||ownPauses)return;
+   if(state==OBS_MEDIA_STATE_PAUSED){
+    // Discard any live queue from a raced decoder reset. Only a real
+    // seek/preload can re-enable the texture after this clear.
+    obs_source_output_video(source,nullptr);
+    obs_source_show_preloaded_video(source);
+    if(obs_source_get_width(source)&&obs_source_get_height(source)&&obs_source_media_get_time(source)<=150){
+     preloadIn=0;
+     waitingRestart=seekPending=false;
+     zeroProbe=0;
+     zeroFallback=3;
+     stopNative(source);
+     prepareAt=now;
+     return;
+    }
+    if(now-prepareAt<80000000ull)return;
+    if(zeroProbe==1){
+     ++zeroProbe;
+     playNative(source,true);
+     obs_source_media_set_time(source,0);
+     prepareAt=now;
+     return;
+    }
+   }
+   // A slow open or unsupported seek falls back to the paced native path.
+   zeroProbe=0;
+   waitingRestart=true;
+   restartNative(source);
+   prepareAt=now;
+   return;
+  }
    if(waitingRestart){if(now-prepareAt<80000000ull)return;waitingRestart=false;warmSerial=videoSerial;if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);prepareAt=now;return;}
   if(seekPending){
    if(state==OBS_MEDIA_STATE_ENDED||state==OBS_MEDIA_STATE_STOPPED||state==OBS_MEDIA_STATE_NONE){if(!ownRestarts)restartNative(source);waitingRestart=true;prepareAt=now;return;}
@@ -379,7 +424,6 @@ struct Control {
    if(zeroFallback==3){
     if(ownStops||now-prepareAt<50000000ull||obs_source_media_get_time(source)>150)return;
      if(!programHold&&state==OBS_MEDIA_STATE_STOPPED&&preloadIn==0&&obs_source_get_width(source)){
-     obs_source_show_preloaded_video(source);
      preparing=false;
       armed=!active;
       if(active){
@@ -562,7 +606,14 @@ struct Control {
                  !*obs_data_get_string(settings,"input_format");
    if(localFile){
     std::string current=obs_data_get_string(settings,"local_file");
-    changed=current!=path;
+    const auto signature=std::to_string(obs_data_get_int(settings,"speed_percent"))+":"+
+     std::to_string(obs_data_get_int(settings,"color_range"))+":"+
+     std::to_string(obs_data_get_bool(settings,"hw_decode"))+":"+
+     std::to_string(obs_data_get_bool(settings,"linear_alpha"))+":"+
+     std::to_string(obs_data_get_bool(settings,"full_decode"))+":"+
+     obs_data_get_string(settings,"input_format")+"\n"+obs_data_get_string(settings,"ffmpeg_options");
+    changed=current!=path||signature!=decodeSettings;
+    decodeSettings=signature;
     if(changed){ended=false;std::atomic_store(&still,std::shared_ptr<StillFrame>{});preloadIn=-1;++captureGeneration;stillIn=-1;captureIn=inMs;if(programHold)stopRequest=true;}
     path=std::move(current);
     bool settingsChanged=false;
@@ -652,7 +703,7 @@ struct Control {
         (state==OBS_MEDIA_STATE_PAUSED||leavingPreviewPlayback)&&programUsesCut()){
       if(leavingPreviewPlayback){playNative(source,true);showStill(source);}
       playingRange=prepared->range;
-      ++runGeneration;windowIn=runIn;windowOut=runOut-runIn>2000?runIn+cue_range::windowMs:runOut;
+      ++runGeneration;windowIn=runIn;windowOut=playingRange->endMs;
       rangeStart=obs_get_video_frame_time();
       rangePicture=rangeSample=0;
       freezeVideo=true;mutePreview=true;armed=false;wasActive=true;wasShowing=showing;
@@ -723,7 +774,7 @@ struct Control {
    mutePreview=true;
    // Native paused seeking updates the preload texture but does not set its
    // async_active flag. Explicitly expose that texture on initial preparation.
-    if(!obs_source_get_width(source))obs_source_show_preloaded_video(source);
+    if(!obs_source_get_width(source)&&preloadIn==cueIn)showStill(source);
   }
   enabled=true;wasActive=active;wasShowing=showing;
   obs_source_release(source);
