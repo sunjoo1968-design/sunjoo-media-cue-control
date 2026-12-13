@@ -214,3 +214,47 @@ std::shared_ptr<Cache> prepare(const std::string &path,int64_t in,int64_t out,st
  return cache;
 }
 }
+
+namespace cue_range {
+std::shared_ptr<obs_source_frame> firstPicture(const std::string &path,std::atomic<bool> &cancel){
+ Input r;
+ r.format=avformat_alloc_context();
+ if(!r.format||!r.frame||!r.packet)return {};
+ r.format->interrupt_callback={[](void *p){return int(static_cast<std::atomic<bool>*>(p)->load());},&cancel};
+ AVDictionary *options=nullptr;
+ av_dict_set(&options,"protocol_whitelist","file",0);
+ const int opened=avformat_open_input(&r.format,path.c_str(),nullptr,&options);
+ av_dict_free(&options);
+ require(opened);
+ require(avformat_find_stream_info(r.format,nullptr));
+ int v=av_find_best_stream(r.format,AVMEDIA_TYPE_VIDEO,-1,-1,nullptr,0);
+ if(v<0)return {};
+ auto *stream=r.format->streams[v];
+ if(stream->disposition&AV_DISPOSITION_ATTACHED_PIC||stream->codecpar->width>1920||stream->codecpar->height>1080)return {};
+ openDecoder(r.video,stream);
+ for(int i=0;i<128&&!cancel;++i){
+  av_packet_unref(r.packet);
+  if(av_read_frame(r.format,r.packet)<0)break;
+  if(r.packet->stream_index!=v)continue;
+  require(avcodec_send_packet(r.video,r.packet));
+  const int result=avcodec_receive_frame(r.video,r.frame);
+  if(result==AVERROR(EAGAIN))continue;
+  require(result);
+  auto &f=*r.frame;
+  if(f.format!=AV_PIX_FMT_YUV420P||f.width<=0||f.height<=0||f.width>1920||f.height>1080||
+     f.color_trc==AVCOL_TRC_SMPTE2084||f.color_trc==AVCOL_TRC_ARIB_STD_B67||f.color_primaries==AVCOL_PRI_BT2020||
+     (f.colorspace!=AVCOL_SPC_BT709&&f.colorspace!=AVCOL_SPC_UNSPECIFIED&&f.colorspace!=AVCOL_SPC_SMPTE170M&&f.colorspace!=AVCOL_SPC_BT470BG))return {};
+  std::shared_ptr<obs_source_frame> image(obs_source_frame_create(VIDEO_FORMAT_I420,f.width,f.height),DestroyFrame{});
+  image->full_range=f.color_range==AVCOL_RANGE_JPEG;
+  image->trc=VIDEO_TRC_SRGB;
+  auto cs=f.colorspace==AVCOL_SPC_SMPTE170M||f.colorspace==AVCOL_SPC_BT470BG?VIDEO_CS_601:VIDEO_CS_709;
+  video_format_get_parameters_for_format(cs,image->full_range?VIDEO_RANGE_FULL:VIDEO_RANGE_PARTIAL,VIDEO_FORMAT_I420,image->color_matrix,image->color_range_min,image->color_range_max);
+  for(int p=0;p<3;++p){
+   int width=p?(f.width+1)/2:f.width,height=p?(f.height+1)/2:f.height;
+   for(int y=0;y<height;++y)std::memcpy(image->data[p]+size_t(y)*image->linesize[p],f.data[p]+ptrdiff_t(y)*f.linesize[p],width);
+  }
+  return image;
+ }
+ return {};
+}
+}

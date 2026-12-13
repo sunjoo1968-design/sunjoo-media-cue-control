@@ -205,11 +205,14 @@ static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *medi
    });
   });
  });
+ // Sample the outgoing program before selecting a fast cached preview.
+ QTimer::singleShot(early?200:0,[=]{
  timer->setTimerType(Qt::PreciseTimer);
  timer->start(10);
  if(bench){sample->base=sample->peak=os_get_proc_resident_size();sample->cpu=os_cpu_usage_info_start();}
  sample->selectedAt=os_gettime_ns();
  obs_frontend_set_current_preview_scene(obs_scene_get_source(media));
+ });
 }
 static void previewAudioVisit(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media,int remaining){
  obs_frontend_set_current_preview_scene(obs_scene_get_source(blank));
@@ -626,6 +629,9 @@ static void run(){
  auto *settings=obs_data_create();obs_data_set_string(settings,"local_file",(editorMode||standbyMode)?((qEnvironmentVariableIntValue("FILTER_TEST_FRACTIONAL")==1)?TEST_FRACTIONAL_FILE:(qEnvironmentVariableIntValue("FILTER_TEST_WEBM")==1)?TEST_EDITOR_WEBM_FILE:TEST_EDITOR_FILE):((qEnvironmentVariableIntValue("FILTER_TEST_WEBM")==1)?TEST_WEBM_FILE:TEST_FILE));
  obs_data_set_bool(settings,"is_local_file",true);obs_data_set_bool(settings,"clear_on_media_end",false);
  const bool firstCue=qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE");
+ const bool warmTest=firstCue&&qEnvironmentVariableIsSet("FILTER_TEST_WARM");
+ auto *warmCpu=warmTest?os_cpu_usage_info_start():nullptr;
+ const auto warmBase=warmTest?os_get_proc_resident_size():0;
  if(qEnvironmentVariableIsSet("FILTER_TEST_HD"))obs_data_set_string(settings,"local_file",TEST_HD_FILE);
  const bool scriptCue=firstCue&&qEnvironmentVariableIsSet("FILTER_TEST_READYTOCUE");
  if(scriptCue)obs_data_set_bool(settings,"restart_on_activate",true);
@@ -741,8 +747,14 @@ static void run(){
   // Studio Mode can still be transitioning into the outgoing blank scene.
   // Settle that setup transition BEFORE selecting the measured preview.
   // The early test still triggers its Take immediately on the first image.
-  if(qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE_EARLY"))
-   QTimer::singleShot(750,[=]{firstCueTest(clip,blank,media,item);});
+  if(qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE_EARLY")||qEnvironmentVariableIsSet("FILTER_TEST_WARM"))
+   QTimer::singleShot(750,[=]{
+    if(warmCpu){
+     blog(LOG_INFO,"[WARM] cpu=%.3f delta_mib=%.2f",os_cpu_usage_info_query(warmCpu),(double(os_get_proc_resident_size())-warmBase)/1048576);
+     os_cpu_usage_info_destroy(warmCpu);
+    }
+    firstCueTest(clip,blank,media,item);
+   });
   else firstCueTest(clip,blank,media,item);
   return;
  }

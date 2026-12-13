@@ -7,6 +7,7 @@
 #include <atomic>
 #include <memory>
 #include <future>
+#include <filesystem>
 #include <unordered_set>
 #include <unordered_map>
 #include <util/platform.h>
@@ -93,7 +94,85 @@ bool visibleInScene(obs_source_t *source) {
  }
  return visibility.visible.count(obs_source_get_uuid(source))!=0;
 }
+// Video thread owns the LRU. A single short-lived worker decodes one file.
+struct FirstPictures {
+ using Image=std::shared_ptr<obs_source_frame>;
+ struct Item {Image image;size_t bytes;uint64_t used;};
+ std::unordered_map<std::string,Item> items;
+ std::atomic<bool> cancel{false};
+ std::future<Image> job;
+ std::string pending;
+ size_t bytes=0;
+ static std::string key(const std::string &path){
+  std::error_code ec;
+  if(path.empty()||path.find("://")!=std::string::npos||path.rfind("\\\\",0)==0||path.rfind("//",0)==0)return {};
+  auto file=std::filesystem::u8path(path);
+  auto time=std::filesystem::last_write_time(file,ec);
+  if(ec)return {};
+  auto size=std::filesystem::file_size(file,ec);
+  if(ec)return {};
+  return path+"|"+std::to_string(size)+"|"+std::to_string(time.time_since_epoch().count());
+ }
+ void collect(){
+  if(!job.valid()||job.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+  auto image=job.get();
+  if(!image)return;
+  size_t n=image->linesize[0]*image->height+(image->linesize[1]+image->linesize[2])*((image->height+1)/2);
+  reserve(n);
+  items.emplace(pending,Item{image,n,os_gettime_ns()});bytes+=n;
+ }
+ void reserve(size_t n){
+  while(!items.empty()&&bytes+n>64ull*1024*1024){
+   auto victim=std::min_element(items.begin(),items.end(),[](auto &a,auto &b){return a.second.used<b.second.used;});
+   bytes-=victim->second.bytes;items.erase(victim);
+  }
+ }
+ bool warm(const std::string &file){
+  collect();
+  if(job.valid())return false;
+  pending=key(file);
+  if(pending.empty()||items.count(pending))return true;
+  reserve(1920ull*1080*3/2);
+  try{job=std::async(std::launch::async,[this,file]()->Image{
+   try{return cue_range::firstPicture(file,cancel);}catch(...){return {};}
+  });}catch(...){}
+  return true;
+ }
+ bool display(obs_source_t *source,const std::string &file){
+  collect();
+  if(items.empty())return false;
+  auto it=items.find(key(file));if(it==items.end())return false;
+  auto &item=it->second;item.used=os_gettime_ns();
+  auto frame=*item.image;frame.timestamp=item.used;
+  obs_enter_graphics();
+  obs_source_set_video_frame(source,&frame);
+  obs_source_show_preloaded_video(source);
+  obs_leave_graphics();
+  if(std::getenv("FILTER_TEST_WARM"))blog(LOG_INFO,"[Cue] First picture hit, shared bytes=%zu",bytes);
+  return true;
+ }
+ void shutdown(){cancel=true;if(job.valid())job.get();items.clear();bytes=0;}
+} pictures;
 struct Control {
+ uint64_t warmRevision=UINT64_MAX;
+ bool warmDone=false;
+ void warmPicture(obs_source_t *source){
+  if(!firstOpen||inMs||outMs||managed)return;
+  const auto rev=parentRevision.load();
+  if(warmRevision!=rev){warmRevision=rev;warmDone=false;}
+  if(warmDone)return;
+  pictures.collect();
+  if(pictures.job.valid())return;
+  auto *s=obs_source_get_settings(source);
+  warmDone=true;
+  if(obs_data_get_bool(s,"is_local_file")&&obs_data_get_int(s,"speed_percent")==100&&
+     !obs_data_get_bool(s,"hw_decode")&&!obs_data_get_int(s,"color_range")&&
+     !*obs_data_get_string(s,"ffmpeg_options")&&!*obs_data_get_string(s,"input_format")){
+   std::string file=obs_data_get_string(s,"local_file");
+   if(!file.empty()&&file.find("://")==std::string::npos)warmDone=pictures.warm(file);
+  }
+  obs_data_release(s);
+ }
  struct StillFrame {obs_source_frame *frame;int64_t target;int64_t cachedOut=0;std::shared_ptr<cue_range::Cache> range;StillFrame(const obs_source_frame *src,int64_t at):frame(obs_source_frame_create(src->format,src->width,src->height)),target(at){obs_source_frame_copy(frame,src);}~StillFrame(){obs_source_frame_destroy(frame);}};
  obs_source_t *self;
  obs_weak_source_t *parent = nullptr;
@@ -104,7 +183,7 @@ struct Control {
  bool attachedOnProgram = false;
  bool localFile = false;
  bool nativeUnbuffered = false;
- bool canCacheRange = false;
+ bool canCacheRange = false,canUseFirstPicture=false;
  uint64_t resumeBufferAfterFrame = 0;
  uint64_t inspectedParentRevision = UINT64_MAX;
  bool inspectedTrimmed = false;
@@ -362,27 +441,35 @@ struct Control {
    restartNative(source);
    playNative(source,true);
    obs_source_media_set_time(source,0);
+   if(canUseFirstPicture)pictures.display(source,path);
    zeroProbe=1;
   }else if(waitingRestart)restartNative(source);else if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);
   priming=true;armed=false;rangeEnded=false;prepareAt=os_gettime_ns();appliedRevision=revision;
+ }
+ // Keep renderers out of the gap between async queue reset and upload.
+ // OBS graphics locking is recursive. Never wait for media commands here.
+ static void publishPreload(obs_source_t *source){
+  obs_enter_graphics();
+  obs_source_output_video(source,nullptr);
+  obs_source_show_preloaded_video(source);
+  obs_leave_graphics();
  }
  void prepareTick(obs_source_t *source,bool active) {
   auto now=os_gettime_ns();auto state=obs_source_media_get_state(source);
   if(zeroProbe){
    if(ownRestarts||ownPauses)return;
    if(state==OBS_MEDIA_STATE_PAUSED){
-    // Discard any live queue from a raced decoder reset. Only a real
-    // seek/preload can re-enable the texture after this clear.
-    obs_source_output_video(source,nullptr);
-    obs_source_show_preloaded_video(source);
-    if(obs_source_get_width(source)&&obs_source_get_height(source)&&obs_source_media_get_time(source)<=150){
-     preloadIn=0;
-     waitingRestart=seekPending=false;
-     zeroProbe=0;
-     zeroFallback=3;
-     stopNative(source);
-     prepareAt=now;
-     return;
+    if(obs_source_media_get_time(source)<=150){
+     publishPreload(source);
+     if(obs_source_get_width(source)&&obs_source_get_height(source)){
+      preloadIn=0;
+      waitingRestart=seekPending=false;
+      zeroProbe=0;
+      zeroFallback=3;
+      stopNative(source);
+      prepareAt=now;
+      return;
+     }
     }
     if(now-prepareAt<80000000ull)return;
     if(zeroProbe==1){
@@ -420,7 +507,7 @@ struct Control {
   // Pause is acknowledged before publishing the cue as ready.
   if(zeroFallback){
    if(zeroFallback==1){if(state!=OBS_MEDIA_STATE_PAUSED){playNative(source,true);return;}obs_source_media_set_time(source,0);zeroFallback=2;prepareAt=now;return;}
-   if(zeroFallback==2){if(now-prepareAt<80000000ull)return;obs_source_output_video(source,nullptr);obs_source_show_preloaded_video(source);preloadIn=0;stopNative(source);zeroFallback=3;prepareAt=now;return;}
+   if(zeroFallback==2){if(now-prepareAt<80000000ull)return;publishPreload(source);preloadIn=0;stopNative(source);zeroFallback=3;prepareAt=now;return;}
    if(zeroFallback==3){
     if(ownStops||now-prepareAt<50000000ull||obs_source_media_get_time(source)>150)return;
      if(!programHold&&state==OBS_MEDIA_STATE_STOPPED&&preloadIn==0&&obs_source_get_width(source)){
@@ -440,7 +527,7 @@ struct Control {
    // A late native Stop completion or user Play can overwrite PAUSED metadata.
    // Reassert the silent hold; zero playback always restarts both streams.
    if(state!=OBS_MEDIA_STATE_PAUSED){playNative(source,true);return;}
-   obs_source_output_video(source,nullptr);obs_source_show_preloaded_video(source);preparing=false;armed=!active;if(active){programHold=true;releaseHold(source);}return;
+   publishPreload(source);preparing=false;armed=!active;if(active){programHold=true;releaseHold(source);}return;
   }
   if(cueIn==0){if(now-prepareAt<200000000ull)return;zeroFallback=1;playNative(source,true);return;}
   if(now-prepareAt<20000000ull)return;
@@ -552,6 +639,7 @@ struct Control {
   // Inspect scene-item visibility too: OBS can retain show/active counts briefly
   // while the eye-OFF audio transition is draining.
   if(!visible||(!showing&&!active)) {
+   warmPicture(source);
    previewPlayback=false;previewStopRequest=false;
    playingRange.reset();
    programHold=false;stopRequest=false;playRequest=false;restartRequest=false;playAfterCue=false;releasingZero=false;ended=false;freezeVideo=false;
@@ -605,6 +693,7 @@ struct Control {
                  !*obs_data_get_string(settings,"ffmpeg_options")&&
                  !*obs_data_get_string(settings,"input_format");
    if(localFile){
+    canUseFirstPicture=canCacheRange&&!obs_data_get_bool(settings,"hw_decode")&&!outMs;
     std::string current=obs_data_get_string(settings,"local_file");
     const auto signature=std::to_string(obs_data_get_int(settings,"speed_percent"))+":"+
      std::to_string(obs_data_get_int(settings,"color_range"))+":"+
@@ -640,7 +729,7 @@ struct Control {
   if(obs_source_async_unbuffered(source)!=unbuffered)
    obs_source_set_async_unbuffered(source,unbuffered);
   auto state=obs_source_media_get_state(source);
-  auto duration=obs_source_media_get_duration(source);
+  const auto duration=(unloaded||trimmed||outMs>0)?obs_source_media_get_duration(source):0;
   // If a return raced the deferred close, OBS already opened this source at
   // frame zero. Preserve that fresh live playback instead of restarting again.
   if(unloaded&&active&&state==OBS_MEDIA_STATE_PLAYING&&duration>0&&inMs==0)unloaded=false;
@@ -718,7 +807,7 @@ struct Control {
    }
    if(preparing)prepareTick(source,true);
    if(!preparing&&ended&&state==OBS_MEDIA_STATE_ENDED)playNative(source,true);
-   const auto cursor=obs_source_media_get_time(source);
+   const auto cursor=(runOut>0||runIn>0)?obs_source_media_get_time(source):0;
    const bool atOut=runOut>0&&cursor>=runOut;
    const bool wrappedBeforeIn=runIn>0&&state==OBS_MEDIA_STATE_PLAYING&&cursor<runIn-50;
    if(!preparing&&rangeLoop&&!rangeEnded&&(atOut||wrappedBeforeIn||ended)){
@@ -774,7 +863,7 @@ struct Control {
    mutePreview=true;
    // Native paused seeking updates the preload texture but does not set its
    // async_active flag. Explicitly expose that texture on initial preparation.
-    if(!obs_source_get_width(source)&&preloadIn==cueIn)showStill(source);
+    if(preloadIn==cueIn&&!obs_source_get_width(source))showStill(source);
   }
   enabled=true;wasActive=active;wasShowing=showing;
   obs_source_release(source);
@@ -856,4 +945,4 @@ bool obs_module_load() {
  info.get_properties=properties;obs_register_source(&info);
  blog(LOG_INFO,"[Sunjoo Media Cue Control] SunjooAn " FILTER_VERSION " / OBS " FILTER_OBS_MAJOR);return true;
 }
-void obs_module_unload(){visibility.connect(false);cue_editor_shutdown();}
+void obs_module_unload(){pictures.shutdown();visibility.connect(false);cue_editor_shutdown();}

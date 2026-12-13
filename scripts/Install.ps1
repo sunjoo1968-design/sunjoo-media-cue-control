@@ -16,9 +16,11 @@ $cueName = 'sunjoo-media-cue-filter'
 $cueStamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
 if ($cueMajor -eq '33') {
     $cueSource = Join-Path $PSScriptRoot "plugins/$cueName"
-    $cueRoot = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'obs-studio/plugins'))
+    # An explicit root targets a portable copy. The CMD uses the system installer.
+    $pluginBase = if ($PSBoundParameters.ContainsKey('ObsRoot')) { (Resolve-Path -LiteralPath $ObsRoot).Path } else { Join-Path $env:ProgramData 'obs-studio' }
+    $cueRoot = [IO.Path]::GetFullPath((Join-Path $pluginBase 'plugins'))
     $cueTarget = [IO.Path]::GetFullPath((Join-Path $cueRoot $cueName))
-    $cueBackups = [IO.Path]::GetFullPath((Join-Path $env:ProgramData 'obs-studio/plugin-backups'))
+    $cueBackups = [IO.Path]::GetFullPath((Join-Path $pluginBase 'plugin-backups'))
     $cueBackup = [IO.Path]::GetFullPath((Join-Path $cueBackups "$cueName-$cueStamp"))
     if (!(Test-Path -LiteralPath "$cueSource/$cueName.dll") -or !(Test-Path -LiteralPath "$cueSource/data/manifest.json")) { throw 'Extract the complete ZIP before installing.' }
     if ((Split-Path $cueTarget -Parent) -ne $cueRoot -or (Split-Path $cueBackup -Parent) -ne $cueBackups) { throw 'Unsafe installation path.' }

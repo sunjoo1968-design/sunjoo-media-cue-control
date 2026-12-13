@@ -125,6 +125,7 @@ int main(int argc,char **argv){
    obs_scene_add(scene,source);
    unexpectedPreviewSamples=0;
    obs_source_add_audio_capture_callback(source,strictAudio,nullptr);
+   if(std::getenv("CUE_WARM_TEST"))sleep(250);
    preview=obs_scene_get_source(scene);
    const auto start=os_gettime_ns();
    obs_source_inc_showing(preview);

@@ -26,3 +26,4 @@ std::shared_ptr<Reader> makeReader();
 size_t reservedBytes();
 std::shared_ptr<Cache> prepare(const std::string &path,int64_t in,int64_t out,std::atomic<bool> &cancel,cue_editor::Picture *poster,Reader *sequence=nullptr);
 }
+namespace cue_range { std::shared_ptr<obs_source_frame> firstPicture(const std::string &,std::atomic<bool> &); }

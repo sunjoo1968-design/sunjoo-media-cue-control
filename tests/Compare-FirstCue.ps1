@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-$lab=Join-Path $PSScriptRoot 'verify-0813'
+$lab=Join-Path $PSScriptRoot 'verify-0815'
 New-Item -ItemType Directory -Path "$lab/logs","$lab/work" -Force | Out-Null
 $failed=@()
 foreach($caseName in $Cases){
@@ -29,7 +29,7 @@ foreach($caseName in $Cases){
  $build="$root/build$v"
  $front=if($v -eq '32'){"$rt/obs-plugins/64bit"}else{"$rt/plugins/filter-frontend-test"}
  $dest=if($v -eq '32'){$front}else{"$rt/plugins/sunjoo-media-cue-filter"}
- $base=if($v -eq '32'){"$root/release-0.8.12/obs32/obs-plugins/64bit"}else{"$root/release-0.8.12/obs33/plugins/sunjoo-media-cue-filter"}
+ $base=if($v -eq '32'){"$root/release-0.8.14/obs32/obs-plugins/64bit"}else{"$root/release-0.8.14/obs33/plugins/sunjoo-media-cue-filter"}
  $dll=if($choice -eq 'base'){"$base/sunjoo-media-cue-filter.dll"}else{"$build/Release/sunjoo-media-cue-filter.dll"}
  Copy-Item -LiteralPath $dll -Destination "$dest/sunjoo-media-cue-filter.dll" -Force
  Copy-Item -LiteralPath "$build/Release/filter-frontend-test.dll" -Destination $front -Force
@@ -53,6 +53,7 @@ foreach($caseName in $Cases){
  $psi.UseShellExecute=$false
  $vars=$psi.EnvironmentVariables
  foreach($k in @($vars.Keys)){if($k -like 'FILTER_TEST_*' -or $k -like 'CUE_*'){$vars.Remove($k)}}
+ if($action -eq 'render'){$vars['FILTER_TEST_WARM']='1'}
  if($media -eq 'webm'){$vars['FILTER_TEST_WEBM']='1'}
  if($media -eq 'hd'){$vars['FILTER_TEST_HD']='1'}
  if($mode -eq 'cut'){$vars['FILTER_TEST_LOOP_CUT']='1'}
@@ -73,7 +74,7 @@ foreach($caseName in $Cases){
  $out="$lab/logs/$Label-$caseName.log"
  Copy-Item $log.FullName $out
  $body=Get-Content -LiteralPath $out -Raw
- $ver=if($choice -eq 'new'){'0.8.13'}else{'0.8.12'}
+ $ver=if($choice -eq 'new'){'0.8.15'}else{'0.8.14'}
  Write-Output "$caseName exit=$($p.ExitCode)"
  Select-String -Path $out -Pattern '\[AB\]|\[CUE-CHECK\]|\[FIRST-CUE\] (shown|transition)|\[FADE-PROBE\]|\[FILTER-UI\] (FAIL|COMPLETE|Manual Play observation)|Number of memory leaks' | ForEach-Object {$_.Line}
  if($action -eq 'render' -and !$body.Contains('[CUE-CHECK] rendered=')){throw "No renderer samples $caseName"}
