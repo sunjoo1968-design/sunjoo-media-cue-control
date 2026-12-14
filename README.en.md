@@ -1,4 +1,4 @@
-# Sunjoo Media Cue Control 0.8.15
+# Sunjoo Media Cue Control 0.8.16
 
 [한국어](README.md) · Author: **SunjooAn** · Windows x64 · GPL-2.0-or-later
 
@@ -18,14 +18,20 @@ An OBS Studio filter for the built-in **Media Source**. Drag a local video into 
 - Optional video thumbnails and audio waveforms are **both hidden by default**. Enable each checkbox as needed.
 - Editing uses separate file readers. Applying a range during program playback takes effect on the next cue/program entry.
 
+## Bulk management
+
+Open **Tools → Sunjoo Media Cue Control**. Choose all scenes, preview, or multiple scenes. Search by source or scene, show only unfiltered sources, select all visible rows and apply. Shared sources are counted once, including groups and nested scenes. Active program sources are protected. Removing a filter also removes its saved In/Out settings in every scene sharing that source.
+
+Optional automatic application to newly created local Media Sources is off by default and saved per scene collection. See the [0.8.16 release notes](RELEASE-0.8.16.md).
+
 ## Download and install
 
 Download the ZIP matching your OBS version from [Releases](https://github.com/sunjoo1968-design/sunjoo-media-cue-control/releases/latest).
 
 | Package | Tested target |
 |---|---|
-| `OBS32-SunjooMediaCueControl-0.8.15-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
-| `OBS33-SunjooMediaCueControl-0.8.15-Windows-x64.zip` | OBS Studio 33.0.3, Windows x64 |
+| `OBS32-SunjooMediaCueControl-0.8.16-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
+| `OBS33-SunjooMediaCueControl-0.8.16-Windows-x64.zip` | OBS Studio 33.0.3, Windows x64 |
 
 1. Close OBS and extract the complete ZIP.
 2. Run `Install-SunjooMediaCueControl.cmd` as administrator.

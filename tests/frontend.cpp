@@ -621,7 +621,80 @@ static void previewControlsTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_
   });
  });
 }
+#include <QAction>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QTreeWidget>
+#include <QLineEdit>
+static int cueCount(obs_source_t *s){
+ int n=0;obs_source_enum_filters(s,[](obs_source_t*,obs_source_t *f,void *p){
+  if(!strcmp(obs_source_get_unversioned_id(f),"sunjoo_media_cue_control"))++*static_cast<int*>(p);
+ },&n);return n;
+}
+static obs_source_t *newMedia(const char *name){
+ auto *settings=obs_data_create();obs_data_set_string(settings,"local_file",TEST_FILE);
+ obs_data_set_bool(settings,"is_local_file",true);obs_data_set_bool(settings,"close_when_inactive",true);
+ auto *s=obs_source_create("ffmpeg_source",name,settings,nullptr);obs_data_release(settings);return s;
+}
+static void managerTest(){
+ auto *root=static_cast<QWidget*>(obs_frontend_get_main_window());
+ auto *a=obs_scene_create("Batch A"),*b=obs_scene_create("Batch B");
+ auto *live=newMedia("Protected");obs_scene_add(a,live);
+ obs_frontend_set_preview_program_mode(false);obs_frontend_set_current_scene(obs_scene_get_source(a));
+ auto *group=obs_scene_add_group(b,"Batch group");
+ auto *nested=obs_scene_create("Nested");obs_scene_add(b,obs_scene_get_source(nested));
+ for(int i=0;i<40;++i){
+  auto *s=newMedia(("Batch "+std::to_string(i)).c_str());
+  obs_scene_add(i==0?obs_sceneitem_group_get_scene(group):b,s);
+  if(i==1)obs_scene_add(nested,s);
+  if(i==2){auto *f=obs_source_create_private("sunjoo_media_cue_control","Keep custom name",nullptr);
+   auto *saved=obs_data_create();obs_data_set_double(saved,"in_seconds",0.25);obs_source_update(f,saved);obs_data_release(saved);
+   obs_source_filter_add(s,f);obs_source_release(f);}
+  obs_source_release(s);
+ }
+ QTimer::singleShot(1200,[=]{
+  for(auto *action:root->findChildren<QAction*>())if(action->text()=="Sunjoo Media Cue Control"){action->trigger();break;}
+  auto *d=root->findChild<QDialog*>("cueManager");
+  check(d!=nullptr,"Tools opens manager");
+  if(!d){obs_scene_release(nested);finish(live,a,b);return;}
+  auto *tree=d->findChild<QTreeWidget*>();
+  check(tree->topLevelItemCount()==41,"40 sources including group and shared reference plus live source");
+  auto *scope=d->findChild<QComboBox*>();scope->setCurrentIndex(1);
+  check(tree->topLevelItemCount()==1,"Non-studio preview scope follows current scene");
+  scope->setCurrentIndex(2);auto *scenes=d->findChild<QListWidget*>();
+  for(int j=0;j<scenes->count();++j)if(scenes->item(j)->text()=="Nested")scenes->item(j)->setCheckState(Qt::Checked);
+  auto *search=d->findChild<QLineEdit*>();search->setText("Batch");
+  check(tree->topLevelItemCount()==1,"Scene scope limits nested selection");scope->setCurrentIndex(0);search->setText("Batch 39");
+  check(tree->topLevelItemCount()==1,"Search by source");search->clear();
+  auto *all=d->findChild<QPushButton*>("cueAll");auto *apply=d->findChild<QPushButton*>("cueApply");
+  all->click();apply->click();
+  QTimer::singleShot(1400,[=]{
+   bool ok=true;
+   for(int i=0;i<40;++i){auto *s=obs_get_source_by_name(("Batch "+std::to_string(i)).c_str());ok&=s&&cueCount(s)==1;obs_source_release(s);}
+   check(ok,"Batch adds exactly one filter per unique source");
+   auto *keep=obs_get_source_by_name("Batch 2");auto *old=obs_source_get_filter_by_name(keep,"Keep custom name");
+   auto *settings=old?obs_source_get_settings(old):nullptr;
+   check(settings&&obs_data_get_double(settings,"in_seconds")==0.25,"Existing named filter and In preserved");
+   obs_data_release(settings);obs_source_release(old);obs_source_release(keep);
+   check(obs_source_active(live)&&!cueCount(live),"Program protected");
+   auto *autoBox=d->findChild<QCheckBox*>("cueAuto");
+   check(!autoBox->isChecked(),"Auto off by default");autoBox->click();
+   auto *extra=newMedia("Automatic");obs_scene_add(b,extra);
+   QTimer::singleShot(850,[=]{
+    check(cueCount(extra)==1,"Automatic filter added");autoBox->click();
+    search->setText("Batch 39");all->click();
+    QTimer::singleShot(100,[]{if(auto *m=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))m->button(QMessageBox::Yes)->click();});
+    d->findChild<QPushButton*>("cueRemove")->click();
+    auto *s=obs_get_source_by_name("Batch 39");check(s&&!cueCount(s)&&cueCount(extra)==1,"Scoped removal leaves unselected source intact");obs_source_release(s);
+    d->close();obs_source_release(extra);obs_scene_release(nested);finish(live,a,b);
+   });
+  });
+ });
+}
 static void run(){
+ if(qEnvironmentVariableIsSet("FILTER_TEST_MANAGER")){managerTest();return;}
  hostBaseline=qEnvironmentVariableIsSet("CUE_HOST_BASELINE");
  replayMode=(qEnvironmentVariableIntValue("FILTER_TEST_REPLAY")==1);replayEof=(qEnvironmentVariableIntValue("FILTER_TEST_EOF")==1);replayIn=(qEnvironmentVariableIntValue("FILTER_TEST_REPLAY_IN")==1);resetMode=(qEnvironmentVariableIntValue("FILTER_TEST_RESET")==1);
  editorMode=(qEnvironmentVariableIntValue("FILTER_TEST_EDITOR")==1);

@@ -912,6 +912,8 @@ obs_properties_t *properties(void *data) {
  return p;
 }
 }
+void cue_manager_load();
+void cue_manager_unload();
 bool obs_module_load() {
  visibility.connect(true);
  obs_source_info info={};info.id="sunjoo_media_cue_control";info.type=OBS_SOURCE_TYPE_FILTER;
@@ -942,7 +944,7 @@ bool obs_module_load() {
   }
   return audio;
  };
- info.get_properties=properties;obs_register_source(&info);
+ info.get_properties=properties;obs_register_source(&info);cue_manager_load();
  blog(LOG_INFO,"[Sunjoo Media Cue Control] SunjooAn " FILTER_VERSION " / OBS " FILTER_OBS_MAJOR);return true;
 }
-void obs_module_unload(){pictures.shutdown();visibility.connect(false);cue_editor_shutdown();}
+void obs_module_unload(){cue_manager_unload();pictures.shutdown();visibility.connect(false);cue_editor_shutdown();}
