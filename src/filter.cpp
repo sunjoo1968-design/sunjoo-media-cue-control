@@ -16,8 +16,8 @@
 #include "range-cache.hpp"
 
 OBS_DECLARE_MODULE()
-MODULE_EXPORT const char *obs_module_name(void) { return "Sunjoo Media Cue Control " FILTER_VERSION; }
-MODULE_EXPORT const char *obs_module_description(void) { return "Visible media preview cue / play on transition. SunjooAn " FILTER_VERSION; }
+MODULE_EXPORT const char *obs_module_name(void) { return "Media Cue Control"; }
+MODULE_EXPORT const char *obs_module_description(void) { return "Visible media preview cue / play on transition."; }
 MODULE_EXPORT const char *obs_module_author(void) { return "SunjooAn"; }
 
 namespace {
@@ -427,12 +427,22 @@ struct Control {
   ++captureGeneration;captureIn=target;if(!reuseStill)std::atomic_store(&still,std::shared_ptr<StillFrame>{});
   cueIn=target;settleAt=0;zeroFallback=0;zeroProbe=0;seekPending=true;warmSerial=videoSerial;
   const bool fresh=std::exchange(firstOpen,false);
+  const bool returning=unloaded&&!force&&target==0&&!programHold&&!obs_source_active(source);
   waitingRestart=unloaded||state==OBS_MEDIA_STATE_ENDED||state==OBS_MEDIA_STATE_STOPPED||state==OBS_MEDIA_STATE_NONE;unloaded=false;
    if(target==0&&preloadIn==0){
     waitingRestart=false;seekPending=false;zeroFallback=3;
     showStill(source);
     stopNative(source);
    }
+  else if(returning&&canUseFirstPicture&&pictures.display(source,path)){
+   // The file stamp was rechecked by display. Keep the still through the
+   // queued restart and use the same paused seek as first open.
+   preloadIn=0;
+   restartNative(source);
+   playNative(source,true);
+   obs_source_media_set_time(source,0);
+   zeroProbe=1;
+  }
   else if(fresh&&target==0&&!obs_source_active(source)&&!programHold&&
           state==OBS_MEDIA_STATE_NONE&&!obs_source_get_width(source)&&!videoSerial){
    // Only a new native source can prove that a preload belongs to this file.
@@ -498,8 +508,11 @@ struct Control {
    // A cached In poster must remain visible while the decoder seeks behind it.
    // Clearing async video here disables rendering even though the texture exists.
    if(reuseStill)showStill(source);
-   else obs_source_output_video(source,nullptr);
-   preloadIn=-1;obs_source_media_set_time(source,cueIn);seekPending=false;prepareAt=now;return;
+   else if(cueIn!=0)obs_source_output_video(source,nullptr);
+   // At zero the frozen frame must remain visible until the paused seek
+   // replaces it. A null output disables async rendering for a whole tick.
+   if(cueIn!=0)preloadIn=-1;
+   obs_source_media_set_time(source,cueIn);seekPending=false;prepareAt=now;return;
   }
   // Frame zero uses the exact native paused preload, never a later frame
   // guessed from FFmpeg's prefetched clock. Stop then re-arm without seeking
@@ -896,10 +909,10 @@ struct Control {
   return wasActive?"프로그램 재생 중":"프리뷰 대기 — 선택한 In 지점 정지";
  }
 };
-const char *name(void*) {return "Sunjoo Media Cue Control";}
+const char *name(void*) {return "Media Cue Control";}
 obs_properties_t *properties(void *data) {
  auto *p=obs_properties_create();
- obs_properties_add_text(p,"creator","SunjooAn · Sunjoo Media Cue Control " FILTER_VERSION " · OBS " FILTER_OBS_MAJOR,OBS_TEXT_INFO);
+
  obs_properties_add_button2(p,"edit_range","영상 보면서 구간 편집…",[](obs_properties_t*,obs_property_t*,void *d){return d&&static_cast<Control*>(d)->edit();},data);
  auto *in=obs_properties_add_float(p,"in_seconds","In 시작 지점 (초)",0,604800,0.001);obs_property_float_set_suffix(in," 초");
  auto *out=obs_properties_add_float(p,"out_seconds","Out 종료 지점 (초, 0 = 파일 끝)",0,604800,0.001);obs_property_float_set_suffix(out," 초");
@@ -909,6 +922,7 @@ obs_properties_t *properties(void *data) {
  auto status=data?static_cast<Control*>(data)->status():std::string("In 0 / Out 0: 전체 영상");obs_properties_add_text(p,"status",status.c_str(),OBS_TEXT_INFO);
  obs_properties_add_button2(p,"refresh","상태 새로고침",[](obs_properties_t*,obs_property_t*,void*){return true;},data);
  obs_properties_add_text(p,"usage","기본 미디어 소스 전용 · MP4 / MOV / WebM\n프리뷰: In 지점 정지 / 전환 시작: 재생 / Out: 정지\n프로그램 Stop: 첫 프레임 / In 스틸·무음 대기\nPlay: 대기 지점부터 재생 / 완료 후 Play: 처음·In부터 재생 / Pause: 현재 위치 유지\n두 화면 이탈: 즉시 정지·무음 / 5초 뒤 디코더 해제\n프리뷰 재진입: 첫 프레임 또는 In 지점 무음 준비\n프로그램 공유·전환 중인 미디어는 유지합니다.\n구간 변경은 다음 준비·프로그램 진입에 적용합니다.\n필터를 끄거나 제거하면 원래 미디어 설정을 복구합니다.",OBS_TEXT_INFO);
+ obs_properties_add_text(p,"creator","<small>SunjooAn · " FILTER_VERSION "</small>",OBS_TEXT_INFO);
  return p;
 }
 }
@@ -945,6 +959,6 @@ bool obs_module_load() {
   return audio;
  };
  info.get_properties=properties;obs_register_source(&info);cue_manager_load();
- blog(LOG_INFO,"[Sunjoo Media Cue Control] SunjooAn " FILTER_VERSION " / OBS " FILTER_OBS_MAJOR);return true;
+ blog(LOG_INFO,"[Media Cue Control] SunjooAn " FILTER_VERSION " / OBS " FILTER_OBS_MAJOR);return true;
 }
 void obs_module_unload(){cue_manager_unload();pictures.shutdown();visibility.connect(false);cue_editor_shutdown();}

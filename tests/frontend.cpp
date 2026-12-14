@@ -118,7 +118,7 @@ static void firstCueOutput(void *data,video_data *frame){
   blog(LOG_INFO,"[FIRST-CUE] dark_ms=%.2f",double(frame->timestamp-start)/1e6);
  }
 }
-static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media,obs_sceneitem_t *item){
+static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *media,obs_sceneitem_t *item,uint64_t reference=0){
  const bool script=qEnvironmentVariableIsSet("FILTER_TEST_READYTOCUE");
  const bool cut=qEnvironmentVariableIsSet("FILTER_TEST_LOOP_CUT");
  const bool early=qEnvironmentVariableIsSet("FILTER_TEST_FIRST_CUE_EARLY");
@@ -157,6 +157,7 @@ static void firstCueTest(obs_source_t *clip,obs_scene_t *blank,obs_scene_t *medi
   blog(LOG_INFO,"[FIRST-CUE] shown_ms=%.2f ready_ms=%.2f first=%llu settled=%llu noise=%d",
        sample->shownAt?double(sample->shownAt-sample->selectedAt)/1e6:-1.0,sample->readyAt?double(sample->readyAt-sample->selectedAt)/1e6:-1.0,
        (unsigned long long)sample->shownHash,(unsigned long long)hash,previewNoise.load());
+  if(reference)check(sample->shownHash==reference&&hash==reference,"Return matches original still");
   if(early)check(!ready&&sample->shownAt,"Transition requested after the first picture and before Stop settles");
   else check(ready&&sample->shownAt&&sample->shownHash==hash,"First visible preview picture matches the settled frame-zero cue");
   if(!script)check(previewNoise==0,"Cold frame-zero preparation stays silent");
@@ -655,7 +656,7 @@ static void managerTest(){
   obs_source_release(s);
  }
  QTimer::singleShot(1200,[=]{
-  for(auto *action:root->findChildren<QAction*>())if(action->text()=="Sunjoo Media Cue Control"){action->trigger();break;}
+  for(auto *action:root->findChildren<QAction*>())if(action->text()=="Media Cue Control"){action->trigger();break;}
   auto *d=root->findChild<QDialog*>("cueManager");
   check(d!=nullptr,"Tools opens manager");
   if(!d){obs_scene_release(nested);finish(live,a,b);return;}
@@ -708,6 +709,7 @@ static void run(){
  if(qEnvironmentVariableIsSet("FILTER_TEST_HD"))obs_data_set_string(settings,"local_file",TEST_HD_FILE);
  const bool scriptCue=firstCue&&qEnvironmentVariableIsSet("FILTER_TEST_READYTOCUE");
  if(scriptCue)obs_data_set_bool(settings,"restart_on_activate",true);
+ if(qEnvironmentVariableIsSet("FILTER_TEST_NO_STILL_CACHE"))obs_data_set_string(settings,"ffmpeg_options","probesize=500000");
  if(editorMode||qEnvironmentVariableIsSet("FILTER_TEST_LOOP"))obs_data_set_bool(settings,"looping",true);
  const auto realFile=qEnvironmentVariable("FILTER_TEST_REAL_FILE").toUtf8();
  if(!realFile.isEmpty())obs_data_set_string(settings,"local_file",realFile.constData());
@@ -826,7 +828,18 @@ static void run(){
      blog(LOG_INFO,"[WARM] cpu=%.3f delta_mib=%.2f",os_cpu_usage_info_query(warmCpu),(double(os_get_proc_resident_size())-warmBase)/1048576);
      os_cpu_usage_info_destroy(warmCpu);
     }
-    firstCueTest(clip,blank,media,item);
+    if(qEnvironmentVariableIsSet("FILTER_TEST_RETURN")){
+     obs_frontend_set_current_preview_scene(obs_scene_get_source(media));
+     QTimer::singleShot(1100,[=]{
+      const auto reference=clipHash(clip);
+      check(previewReady(clip)&&obs_source_get_width(clip),"Initial preview ready before leaving");
+      obs_frontend_set_current_preview_scene(obs_scene_get_source(blank));
+      QTimer::singleShot(6500,[=]{
+       blog(LOG_INFO,"[RETURN] duration=%lld width=%u", (long long)obs_source_media_get_duration(clip),obs_source_get_width(clip));
+       firstCueTest(clip,blank,media,item,reference);
+      });
+     });
+    }else firstCueTest(clip,blank,media,item);
    });
   else firstCueTest(clip,blank,media,item);
   return;

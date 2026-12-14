@@ -46,5 +46,5 @@ if ($cueMajor -eq '33') {
 }
 $cueInstalledDll = if ($cueMajor -eq '33') { Join-Path $cueTarget 'sunjoo-media-cue-filter.dll' } else { $cueTarget }
 $cueInstalledVersion = (Get-Item -LiteralPath $cueInstalledDll).VersionInfo.ProductVersion
-Write-Host "Installed Sunjoo Media Cue Control $cueInstalledVersion / SunjooAn / OBS $cueMajor"
-Write-Host 'Start OBS Studio Mode. Drag a video into OBS, then add Sunjoo Media Cue Control under Audio/Video Filters of that Media Source.'
+Write-Host "Installed Media Cue Control $cueInstalledVersion / SunjooAn / OBS $cueMajor"
+Write-Host 'Start OBS Studio Mode. Drag a video into OBS, then add Media Cue Control under Audio/Video Filters of that Media Source.'

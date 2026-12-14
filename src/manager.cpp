@@ -23,7 +23,7 @@
 
 namespace {
 constexpr auto filterId="sunjoo_media_cue_control";
-constexpr auto title="Sunjoo Media Cue Control";
+constexpr auto title="Media Cue Control";
 constexpr auto setting="sunjoo_media_cue_auto";
 using Id=QByteArray;
 bool media(obs_source_t *s){
@@ -125,7 +125,7 @@ struct Dialog:QDialog {
  int done=0,skipped=0,failed=0;
  QTimer poll;
  explicit Dialog(QWidget *parent):QDialog(parent){
-  setObjectName("cueManager");setWindowTitle("Media Cue Control 일괄 관리  ·  SunjooAn " FILTER_VERSION);
+  setObjectName("cueManager");setWindowTitle("Media Cue Control 일괄 관리");
   setAttribute(Qt::WA_DeleteOnClose);resize(800,540);
   auto *box=new QVBoxLayout(this);box->setSpacing(10);
   auto *bar=new QHBoxLayout;box->addLayout(bar);
@@ -148,7 +148,7 @@ struct Dialog:QDialog {
   autoBox->setChecked(automatic);autoBox->setToolTip("현재 장면 모음에 저장합니다. 출력 중인 소스는 제외합니다.");
   auto *bottom=new QHBoxLayout;box->addLayout(bottom);
   auto *close=new QPushButton("닫기");
-  bottom->addWidget(autoBox);bottom->addStretch();bottom->addWidget(remove);bottom->addWidget(apply);bottom->addWidget(close);
+  bottom->addWidget(autoBox);bottom->addStretch();bottom->addWidget(new QLabel("<small>SunjooAn · " FILTER_VERSION "</small>"));bottom->addWidget(remove);bottom->addWidget(apply);bottom->addWidget(close);
   connect(close,&QPushButton::clicked,this,&QDialog::close);
   connect(autoBox,&QCheckBox::toggled,this,[](bool on){automatic=on;++generation;pending.clear();obs_frontend_save();});
   connect(scope,&QComboBox::currentIndexChanged,this,[this](int n){scenes->setVisible(n==2);reload();});

@@ -1,8 +1,8 @@
-# Sunjoo Media Cue Control 0.8.16
+# Media Cue Control 0.8.17
 
 [한국어](README.md) · Author: **SunjooAn** · Windows x64 · GPL-2.0-or-later
 
-An OBS Studio filter for the built-in **Media Source**. Drag a local video into OBS as usual, then add **Sunjoo Media Cue Control** as an audio/video filter.
+An OBS Studio filter for the built-in **Media Source**. Drag a local video into OBS as usual, then add **Media Cue Control** as an audio/video filter.
 
 - Studio preview: hold the first frame, or the configured In point, silently.
 - Before the first preview, a background worker reads one file at a time into a shared 64 MiB still cache. Eligible sources are untrimmed local SDR 8-bit YUV 4:2:0 clips up to 1080p with default software decoding. If the still is unavailable, the native preview proceeds immediately.
@@ -18,11 +18,13 @@ An OBS Studio filter for the built-in **Media Source**. Drag a local video into 
 - Optional video thumbnails and audio waveforms are **both hidden by default**. Enable each checkbox as needed.
 - Editing uses separate file readers. Applying a range during program playback takes effect on the next cue/program entry.
 
+After the five-second idle timeout, preview restores the cached first frame when available and keeps the picture visible during the initial seek. Existing filter names and saved settings are preserved.
+
 ## Bulk management
 
-Open **Tools → Sunjoo Media Cue Control**. Choose all scenes, preview, or multiple scenes. Search by source or scene, show only unfiltered sources, select all visible rows and apply. Shared sources are counted once, including groups and nested scenes. Active program sources are protected. Removing a filter also removes its saved In/Out settings in every scene sharing that source.
+Open **Tools → Media Cue Control**. Choose all scenes, preview, or multiple scenes. Search by source or scene, show only unfiltered sources, select all visible rows and apply. Shared sources are counted once, including groups and nested scenes. Active program sources are protected. Removing a filter also removes its saved In/Out settings in every scene sharing that source.
 
-Optional automatic application to newly created local Media Sources is off by default and saved per scene collection. See the [0.8.16 release notes](RELEASE-0.8.16.md).
+Optional automatic application to newly created local Media Sources is off by default and saved per scene collection. See the [0.8.17 release notes](RELEASE-0.8.17.md).
 
 ## Download and install
 
@@ -30,11 +32,11 @@ Download the ZIP matching your OBS version from [Releases](https://github.com/su
 
 | Package | Tested target |
 |---|---|
-| `OBS32-SunjooMediaCueControl-0.8.16-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
-| `OBS33-SunjooMediaCueControl-0.8.16-Windows-x64.zip` | OBS Studio 33.0.3, Windows x64 |
+| `OBS32-MediaCueControl-0.8.17-Windows-x64.zip` | OBS Studio 32.2.2, Windows x64 |
+| `OBS33-MediaCueControl-0.8.17-Windows-x64.zip` | OBS Studio 33.0.3, Windows x64 |
 
 1. Close OBS and extract the complete ZIP.
-2. Run `Install-SunjooMediaCueControl.cmd` as administrator.
+2. Run `Install-MediaCueControl.cmd` as administrator.
 3. For a custom or portable installation, run `Install.ps1 -ObsRoot 'D:\OBS'` in an elevated PowerShell window.
 4. Open OBS, enable Studio Mode, and add the filter to each local Media Source, once per source.
 5. Select the scene in preview and wait for its first/In frame before transitioning.

@@ -13,12 +13,12 @@ foreach($cueMajor in @('32','33')){
   $cueName=$cueTest[0];$cueExpected=[int]$cueTest[1];$cueSuffix=if($cueName -eq 'stress'){'-practical'}else{''}
   $cueLog=Get-Content "$cueRoot/tests/$cueName$cueMajor$cueSuffix.log" -Raw
   if($cueLog -notmatch "COMPLETE passes=$cueExpected failures=0" -or $cueLog -match '(?m)^FAIL:'){throw "Invalid $cueName $cueMajor result"}
-  if($cueName -notin @('preview','waveform') -and !$cueLog.Contains("[Sunjoo Media Cue Control] SunjooAn $cueVersion / OBS $cueMajor")){throw "Stale $cueName $cueMajor DLL result"}
+  if($cueName -notin @('preview','waveform') -and !$cueLog.Contains("[Media Cue Control] SunjooAn $cueVersion / OBS $cueMajor")){throw "Stale $cueName $cueMajor DLL result"}
   $cueCounts[$cueName]=$cueExpected
  }
  foreach($cueCase in $cueCases.Keys){
   $cueLog=Get-Content "$cueRoot/tests/frontend$cueMajor-$cueCase.log" -Raw
-  if(!$cueLog.Contains("[Sunjoo Media Cue Control] SunjooAn $cueVersion / OBS $cueMajor")){throw 'UI log version mismatch'}
+  if(!$cueLog.Contains("[Media Cue Control] SunjooAn $cueVersion / OBS $cueMajor")){throw 'UI log version mismatch'}
   $cuePasses=([regex]::Matches($cueLog,'\[FILTER-UI\] PASS:')).Count
   if($cuePasses -ne $cueCases[$cueCase] -or $cueLog -match '\[FILTER-UI\] FAIL:' -or $cueLog -notmatch 'COMPLETE failures=0' -or $cueLog -notmatch 'Number of memory leaks: 0'){throw "Invalid UI $cueCase $cueMajor result"}
   $cueCounts[$cueCase]=$cuePasses
@@ -49,9 +49,9 @@ foreach($cueMajor in @('32','33')){
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install.ps1"
 if errorlevel 1 echo Installation failed. Read the message above.
 pause
-'@ | Set-Content "$cueStage/Install-SunjooMediaCueControl.cmd" -Encoding ascii
+'@ | Set-Content "$cueStage/Install-MediaCueControl.cmd" -Encoding ascii
  Get-ChildItem $cueStage -Recurse -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object FullName | ForEach-Object {"$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.FullName.Substring($cueStage.Length+1).Replace('\','/'))"} | Set-Content "$cueStage/SHA256SUMS.txt" -Encoding ascii
- $cueZip=Join-Path $cueDist "OBS$cueMajor-SunjooMediaCueControl-$cueVersion-Windows-x64.zip"
+ $cueZip=Join-Path $cueDist "OBS$cueMajor-MediaCueControl-$cueVersion-Windows-x64.zip"
  Compress-Archive "$cueStage/*" $cueZip -Force
  $cueZips+=$cueZip
 }
@@ -60,10 +60,10 @@ New-Item -ItemType Directory -Force "$cueSources/tests" | Out-Null
 foreach($cueDir in @('src','scripts','docs')){Copy-Item "$cueRoot/$cueDir" $cueSources -Recurse -Force}
 foreach($cueDoc in $cueDocuments+@('CMakeLists.txt')){Copy-Item "$cueRoot/$cueDoc" $cueSources -Force}
 foreach($cueTest in @('integration.cpp','preview.cpp','waveform.cpp','frontend.cpp','stress.cpp','idle.cpp','standby.cpp','replay.cpp','Generate-Fixtures.ps1','Run-Frontend.ps1','Run-Stress.ps1')){Copy-Item "$cueRoot/tests/$cueTest" "$cueSources/tests" -Force}
-$cueSourceZip=Join-Path $cueDist "SunjooMediaCueControl-$cueVersion-Sources.zip"
+$cueSourceZip=Join-Path $cueDist "MediaCueControl-$cueVersion-Sources.zip"
 Compress-Archive (Join-Path $cueRelease 'source/*') $cueSourceZip -Force
 $cueZips+=$cueSourceZip
 foreach($cueZip in $cueZips){$cueArchive=[IO.Compression.ZipFile]::OpenRead($cueZip);try{if($cueArchive.Entries.FullName -match '(filter-tests\.exe|preview-tests\.exe|waveform-tests\.exe|stress-tests\.exe|idle-tests\.exe|standby-tests\.exe|replay-tests\.exe|filter-frontend-test\.dll|obs64\.exe|obs-ffmpeg-mux\.exe|\.log$|\.mkv$)'){throw 'Test/runtime artifact found in release'};if($cueZip -like '*Windows-x64.zip' -and @($cueArchive.Entries.FullName | Where-Object {$_ -like '*.dll'}).Count -ne 1){throw 'Unexpected DLL count'}}finally{$cueArchive.Dispose()}}
-$cueZips | ForEach-Object {"$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $(Split-Path $_ -Leaf)"} | Set-Content (Join-Path $cueDist "SunjooMediaCueControl-$cueVersion-SHA256SUMS.txt") -Encoding ascii
+$cueZips | ForEach-Object {"$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $(Split-Path $_ -Leaf)"} | Set-Content (Join-Path $cueDist "MediaCueControl-$cueVersion-SHA256SUMS.txt") -Encoding ascii
 Write-Output "Packaged ${cueVersion}: $($cueSummary.total_checks) verified checks."
 Get-Item $cueZips | Select-Object Name,Length

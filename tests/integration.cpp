@@ -35,7 +35,7 @@ static Clip make(obs_scene_t *scene,const std::filesystem::path &file,const char
  auto *s=obs_data_create();obs_data_set_bool(s,"is_local_file",true);obs_data_set_string(s,"local_file",file.u8string().c_str());
  obs_data_set_bool(s,"restart_on_activate",true);obs_data_set_bool(s,"close_when_inactive",true);obs_data_set_bool(s,"clear_on_media_end",true);
  auto *source=obs_source_create("ffmpeg_source",name,s,nullptr);obs_data_release(s);
- auto *filter=obs_source_create("sunjoo_media_cue_control","Sunjoo Media Cue Control",nullptr,nullptr);
+ auto *filter=obs_source_create("sunjoo_media_cue_control","Media Cue Control",nullptr,nullptr);
  if(source&&filter)obs_source_filter_add(source,filter);
  auto *item=source?obs_scene_add(scene,source):nullptr;return {source,filter,item};
 }
