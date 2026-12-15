@@ -25,10 +25,10 @@ int main(int argc,char **argv){
   for(auto name:{"cue-test.mp4","cue-test.mov","cue-test.webm","cue-test-vp8.webm"}){auto w=cue_editor::analyseWaveform((root/name).u8string(),0,3000,never);check(w.hasAudio&&peak(w)>0.01f,name);}
   auto noAudio=cue_editor::analyseWaveform((root/"no-audio.mp4").u8string(),0,3000,never);check(!noAudio.hasAudio,"Video with no audio is a supported empty waveform");
   check(cue_editor::analyseWaveform(file,0,3000,[]{return true;}).peaks.empty(),"Already cancelled request does not open a decoder");
-  std::atomic<int> polls{0};auto cancelled=cue_editor::analyseWaveform(file,0,3000,[&]{return ++polls>10;});check(cancelled.peaks.empty(),"Cancellation during packet decoding discards partial result");
+  std::atomic<int> polls{0};auto cancelled=cue_editor::analyseWaveform(file,0,2999,[&]{return ++polls>10;});check(cancelled.peaks.empty(),"Cancellation during packet decoding discards partial result");
   check(peak(cue_editor::analyseWaveform(file,1000,2000,never))>0.45f,"Fresh request recovers after cancellation");
   bool missing=false;try{cue_editor::analyseWaveform((root/"missing.wav").u8string(),0,1000,never);}catch(...){missing=true;}check(missing,"Missing file returns a handled failure");
-  bool repeat=true;for(int i=0;i<24;++i)repeat&=peak(cue_editor::analyseWaveform(file,1000,2000,never))>0.45f;check(repeat,"24 repeated open/decode/close cycles preserve audio peaks");
+  bool repeat=true;for(int i=0;i<24;++i)repeat&=peak(cue_editor::analyseWaveform(file,1000,2000,never))>0.45f;check(repeat,"24 repeated cached requests preserve audio peaks");
   auto first=std::async(std::launch::async,[&]{return cue_editor::analyseWaveform(file,0,3000,never);});auto second=std::async(std::launch::async,[&]{return cue_editor::analyseWaveform(file,0,3000,never);});check(first.get().peaks==second.get().peaks,"Concurrent editor analyses serialize without corrupting results");
  }catch(const std::exception &e){printf("ERROR %s\n",e.what());++fails;}
  printf("COMPLETE passes=%d failures=%d\n",passes,fails);return fails?1:0;

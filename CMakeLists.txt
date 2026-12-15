@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(sunjoo_media_cue_filter VERSION 0.8.18 LANGUAGES CXX RC)
+project(sunjoo_media_cue_filter VERSION 0.8.19 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 17)
 get_filename_component(WORKSPACE "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(OBS_MAJOR "33" CACHE STRING "OBS 33 only")

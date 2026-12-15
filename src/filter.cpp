@@ -192,6 +192,13 @@ struct Control {
  std::atomic<int64_t> audioOut{0};
  std::atomic<bool> preparing{false};
  bool priming=false, rangeEnded=false, offStopped=false, rangeLoop=false, invalidRange=false, waitingRestart=false;
+ int outAction=0;
+ std::atomic<int64_t> remaining{-1};
+ void finishRange(obs_source_t *source){
+  rangeEnded=true;mutePreview=true;freezeVideo=true;remaining=0;
+  if(outAction==1)stopRequest=true;
+  if(outAction==2)obs_source_output_video(source,nullptr);
+ }
  int64_t inMs=0,outMs=0,cueIn=0,runIn=0,runOut=0;
  uint64_t revision=1,appliedRevision=0,prepareAt=0;
  std::string path;
@@ -272,11 +279,12 @@ struct Control {
   const auto interval=obs_get_frame_interval_ns();
   auto elapsed=tick-rangeStart;
   const auto duration=uint64_t(runOut-runIn)*1000000;
+  remaining=int64_t((duration-std::min<uint64_t>(duration,elapsed))/1000000);
   bool newWindow=false;
   const bool wrapped=elapsed>=duration;
   if(elapsed>=duration){
    if(!rangeLoop){
-    rangeEnded=true;
+    finishRange(source);
     playingRange.reset();
     return;
    }
@@ -419,6 +427,7 @@ struct Control {
   std::lock_guard<std::recursive_mutex> lock(mutex);
   auto value=[](double v)->int64_t{return std::isfinite(v)?int64_t(std::clamp(v,0.0,604800.0)*1000.0+0.5):0;};
   auto in=value(obs_data_get_double(settings,"in_seconds")),out=value(obs_data_get_double(settings,"out_seconds"));
+  outAction=int(obs_data_get_int(settings,"out_action"));
   if(in!=inMs||out!=outMs){inMs=in;outMs=out;++revision;}
  }
  void prepare(obs_source_t *source,obs_media_state state,int64_t target,bool force=false) {
@@ -764,6 +773,7 @@ struct Control {
        (preparing||releasingZero||videoSerial<resumeBufferAfterFrame))showStill(source);
    const bool leavingPreviewPlayback=std::exchange(previewPlayback,false);
    if(leavingPreviewPlayback){playRequest=false;restartRequest=false;}
+   if(programHold||preparing)remaining=-1;
    if(playingRange&&(stopRequest||playRequest||restartRequest))playingRange.reset();
    if(playingRange){
     outputPreparedRange(source);
@@ -821,17 +831,21 @@ struct Control {
    }
    if(preparing)prepareTick(source,true);
    if(!preparing&&ended&&state==OBS_MEDIA_STATE_ENDED)playNative(source,true);
-   const auto cursor=(runOut>0||runIn>0)?obs_source_media_get_time(source):0;
+   const auto cursor=obs_source_media_get_time(source);
+   const auto limit=runOut>0?runOut:duration;
+   remaining=rangeEnded||ended?0:preparing||limit<=0?-1:std::max<int64_t>(0,limit-cursor);
    const bool atOut=runOut>0&&cursor>=runOut;
    const bool wrappedBeforeIn=runIn>0&&state==OBS_MEDIA_STATE_PLAYING&&cursor<runIn-50;
    if(!preparing&&rangeLoop&&!rangeEnded&&(atOut||wrappedBeforeIn||ended)){
     prepare(source,state,runIn);
-   }else if(!preparing&&!rangeEnded&&atOut){
+   }else if(!preparing&&!rangeEnded&&(atOut||(ended&&outAction!=0&&runOut>0))){
     freezeVideo=true;
     playNative(source,true);
-    rangeEnded=true;
+    finishRange(source);
    }
    if(rangeEnded&&state==OBS_MEDIA_STATE_PLAYING)playNative(source,true);
+   // A decoder frame already in flight can reactivate async output after the pause request.
+   if(rangeEnded&&outAction==2&&obs_source_get_width(source))obs_source_output_video(source,nullptr);
    mutePreview=preparing||rangeEnded||ended;
    armed=false;
   } else {
@@ -903,6 +917,7 @@ struct Control {
   if(preparing)return "In 지점 준비 중 — 키프레임부터 무음으로 준비합니다.";
   if(idlePhase)return "화면 밖 미디어 디코더 정리 중 — 무음";
   if(unloaded)return "5초 미사용 — 디코더 메모리 해제 / 프리뷰 진입 시 다시 준비";
+  if(rangeEnded&&outAction==2)return "Out 도달 — 영상 숨김 / 무음 · Play: In부터 다시 재생";
   if(rangeEnded)return "Out 도달 — 마지막 프레임 / 무음 · Play: In부터 다시 재생";
   if(ended)return "재생 완료 — 마지막 프레임 / 무음 · Play: 처음 또는 In부터 다시 재생";
   if(offStopped)return "프로그램·프리뷰 이탈 — 정지 / 무음";
@@ -916,6 +931,10 @@ obs_properties_t *properties(void *data) {
 
  obs_properties_add_button2(p,"edit_range","영상 보면서 구간 편집…",[](obs_properties_t*,obs_property_t*,void *d){return d&&static_cast<Control*>(d)->edit();},data);
  auto *in=obs_properties_add_float(p,"in_seconds","In 시작 지점 (초)",0,604800,0.001);obs_property_float_set_suffix(in," 초");
+ auto *action=obs_properties_add_list(p,"out_action","Out 동작 (반복 해제 시)",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
+ obs_property_list_add_int(action,"마지막 화면 유지",0);
+ obs_property_list_add_int(action,"In으로 돌아가 대기",1);
+ obs_property_list_add_int(action,"영상 숨김",2);
  auto *out=obs_properties_add_float(p,"out_seconds","Out 종료 지점 (초, 0 = 파일 끝)",0,604800,0.001);obs_property_float_set_suffix(out," 초");
  obs_properties_add_button2(p,"mark_in","현재 재생 위치를 In으로",[](obs_properties_t*,obs_property_t*,void *d){return d&&static_cast<Control*>(d)->mark(false);},data);
  obs_properties_add_button2(p,"mark_out","현재 재생 위치를 Out으로",[](obs_properties_t*,obs_property_t*,void *d){return d&&static_cast<Control*>(d)->mark(true);},data);
@@ -934,7 +953,10 @@ bool obs_module_load() {
  obs_source_info info={};info.id="sunjoo_media_cue_control";info.type=OBS_SOURCE_TYPE_FILTER;
  info.output_flags=OBS_SOURCE_ASYNC_VIDEO|OBS_SOURCE_AUDIO;
  info.get_name=name;
- info.create=[](obs_data_t *settings,obs_source_t *s)->void*{auto *c=new Control(s);c->update(settings);return c;};
+ info.create=[](obs_data_t *settings,obs_source_t *s)->void*{auto *c=new Control(s);c->update(settings);
+ proc_handler_add(obs_source_get_proc_handler(s),"void sj_remaining(out int ms)",[](void *data,calldata_t *cd){
+  calldata_set_int(cd,"ms",static_cast<Control*>(data)->remaining.load());
+ },c);return c;};
  info.update=[](void *p,obs_data_t *s){static_cast<Control*>(p)->update(s);};
  info.destroy=[](void *p){delete static_cast<Control*>(p);};
  info.filter_add=[](void *p,obs_source_t *s){static_cast<Control*>(p)->attach(s);};
@@ -952,9 +974,15 @@ bool obs_module_load() {
    // Decoder audio can arrive before video_tick sees a preview reactivation.
    // Gate each packet against the live program activation count as well as the
    // cached preparation state. Preview is silent even during that first packet.
-   if(obs_source_enabled(c->self)&&(!obs_source_active(s)||c->mutePreview.load()||(end>0&&obs_source_media_get_time(s)>=end))) {
-    const auto channels=audio_output_get_channels(obs_get_audio());
-    for(size_t i=0;i<channels;++i)if(audio->data[i])memset(audio->data[i],0,audio->frames*sizeof(float));
+   if(obs_source_enabled(c->self)) {
+    uint32_t keep=audio->frames;
+    if(!obs_source_active(s)||c->mutePreview.load())keep=0;
+    else if(end>0){
+     const auto left=std::max<int64_t>(0,end-obs_source_media_get_time(s));
+     keep=uint32_t(std::min<int64_t>(keep,left*audio_output_get_sample_rate(obs_get_audio())/1000));
+    }
+    if(keep<audio->frames)for(size_t i=0;i<audio_output_get_channels(obs_get_audio());++i)
+     if(audio->data[i])memset(audio->data[i]+keep*sizeof(float),0,(audio->frames-keep)*sizeof(float));
    }
   }
   return audio;

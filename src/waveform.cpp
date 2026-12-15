@@ -1,3 +1,5 @@
+#include <filesystem>
+#include <deque>
 // Copyright (C) 2026 SunjooAn. SPDX-License-Identifier: GPL-2.0-or-later.
 #include "waveform.hpp"
 #include <algorithm>
@@ -41,6 +43,16 @@ Waveform analyseWaveform(const std::string &path,int64_t startMs,int64_t endMs,c
  std::unique_lock<std::timed_mutex> slot(analysisSlot,std::defer_lock);
  while(!slot.try_lock_for(std::chrono::milliseconds(10)))if(cancel())return {};
  if(cancel())return {};
+ namespace fs=std::filesystem;
+ struct Entry {std::string path;fs::file_time_type time;uintmax_t size;Waveform wave;};
+ static std::deque<Entry> cache;
+ const auto file=fs::u8path(path);
+ std::error_code ec;
+ const auto time=fs::last_write_time(file,ec);
+ const auto size=ec?uintmax_t(0):fs::file_size(file,ec);
+ if(!ec)for(auto &entry:cache)
+  if(entry.path==path&&entry.time==time&&entry.size==size&&entry.wave.startMs==startMs&&entry.wave.endMs==endMs)
+   return cancel()?Waveform{}:entry.wave;
  Waveform result;result.startMs=startMs;result.endMs=endMs;
  // ~1ms resolution for short views, at most 128KiB regardless of file duration.
  result.peaks.resize(size_t(std::clamp<int64_t>(endMs-startMs,1,32768)));
@@ -90,6 +102,11 @@ Waveform analyseWaveform(const std::string &path,int64_t startMs,int64_t endMs,c
   if(code==AVERROR_EOF){eof=true;require(avcodec_send_packet(r.codec,nullptr),"Finish waveform");}
   else{require(code,"Read waveform packet");require(avcodec_send_packet(r.codec,r.packet),"Submit waveform packet");av_packet_unref(r.packet);}
  }
- return cancel()?Waveform{}:result;
+ if(cancel())return {};
+ if(!ec&&fs::last_write_time(file,ec)==time&&!ec&&fs::file_size(file,ec)==size&&!ec){
+  if(cache.size()>=16)cache.pop_front();
+  cache.push_back({path,time,size,result});
+ }
+ return result;
 }
 }

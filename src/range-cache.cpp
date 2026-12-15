@@ -79,6 +79,8 @@ std::shared_ptr<Cache> prepare(const std::string &path,int64_t in,int64_t out,st
   const int v=state.v,a=state.a;
   if(v<0)return {};
   const auto *video=reader.format->streams[v];
+  // The window cache only accepts up to 1080p. Fall back before opening either decoder.
+  if(video->codecpar->width>1920||video->codecpar->height>1080)return {};
   // A two-second 1080p30 I420 cue alone needs ~178 MiB. Keep just
   // the first window when the entire cue cannot fit the shared budget.
   if(poster&&out-in>windowMs){

@@ -1,3 +1,5 @@
+#include <future>
+#include <QFileInfo>
 // Copyright (C) 2026 SunjooAn. SPDX-License-Identifier: GPL-2.0-or-later.
 #include <obs-module.h>
 #include <obs-frontend-api.h>
@@ -70,7 +72,7 @@ Result change(const Id &id,bool remove){
  }
  obs_source_release(s);return result;
 }
-struct Row {QString name;QStringList scenes;QSet<Id> roots;bool applied=false,live=false,valid=false;};
+struct Row {QString path,name;QStringList scenes;QSet<Id> roots;bool applied=false,live=false,error=false,valid=false;};
 struct Scan {
  QMap<Id,Row> rows;
  QMap<Id,QString> scenes;
@@ -100,7 +102,12 @@ struct Scan {
   for(auto i=rows.begin();i!=rows.end();){
    auto *s=obs_get_source_by_uuid(i.key().constData());
    if(!media(s)){obs_source_release(s);i=rows.erase(i);continue;}
-   i->name=obs_source_get_name(s);i->live=obs_source_active(s);i->valid=local(s);
+   i->name=obs_source_get_name(s);i->live=obs_source_active(s);i->valid=local(s);i->error=obs_source_media_get_state(s)==OBS_MEDIA_STATE_ERROR;
+   if(i->valid){
+    auto *settings=obs_source_get_settings(s);
+    i->path=QString::fromUtf8(obs_data_get_string(settings,"local_file"));
+    obs_data_release(settings);
+   }
    i->applied=!Filters(s).list.isEmpty();obs_source_release(s);++i;
   }
  }
@@ -125,7 +132,29 @@ struct Dialog:QDialog {
  QStringList errors;
  bool busy=false,removing=false;
  int done=0,skipped=0,failed=0;
- QTimer poll;
+ QTimer poll,countdown;
+ void refreshTime(){
+  if(!isVisible()||busy)return;
+  QSignalBlocker block(tree);
+  for(int i=0;i<tree->topLevelItemCount();++i){
+   auto *row=tree->topLevelItem(i);
+   if(!row->data(0,Qt::UserRole+1).toBool())continue;
+   auto *s=obs_get_source_by_uuid(row->data(0,Qt::UserRole).toByteArray().constData());
+   long long ms=-1;
+   if(s&&obs_source_active(s)){
+    Filters filters(s);
+    for(auto *f:filters.list)if(obs_source_enabled(f)){
+     calldata_t cd={};
+     if(proc_handler_call(obs_source_get_proc_handler(f),"sj_remaining",&cd))ms=calldata_int(&cd,"ms");
+     calldata_free(&cd);break;
+    }
+   }
+   obs_source_release(s);
+   auto sec=(ms+999)/1000;
+   row->setText(3,ms<0?QString():QString("%1:%2").arg(sec/60).arg(sec%60,2,10,QChar('0')));
+   row->setForeground(3,ms<0||ms>10000?QBrush():QBrush(QColor(ms<=5000?"#ff5858":"#ffcc42")));
+  }
+ }
  explicit Dialog(QWidget *parent):QDialog(parent){
   setObjectName("cueManager");setWindowTitle("SJ-Media Cue 일괄 관리");
   setAttribute(Qt::WA_DeleteOnClose);resize(800,540);
@@ -141,7 +170,7 @@ struct Dialog:QDialog {
   all->setObjectName("cueAll");apply->setObjectName("cueApply");remove->setObjectName("cueRemove");autoBox->setObjectName("cueAuto");
   tools->addWidget(all);tools->addWidget(none);tools->addWidget(missing);tools->addStretch();
   tools->addWidget(new QLabel("프로그램 출력 중인 소스는 보호됩니다."));
-  tree->setHeaderLabels({"미디어 소스","사용 장면","필터 상태"});tree->setRootIsDecorated(false);
+  tree->setHeaderLabels({"미디어 소스","사용 장면","필터 상태","남은 시간"});tree->setRootIsDecorated(false);
   tree->setAlternatingRowColors(true);tree->setUniformRowHeights(true);
   tree->header()->setStretchLastSection(false);
   for(int i=0;i<2;++i)tree->header()->setSectionResizeMode(i,QHeaderView::Stretch);
@@ -168,7 +197,7 @@ struct Dialog:QDialog {
   connect(apply,&QPushButton::clicked,this,[this]{start(false);});
   connect(remove,&QPushButton::clicked,this,[this]{start(true);});
   connect(&poll,&QTimer::timeout,this,[this]{if(isVisible()&&!busy)reload();});
-  poll.start(1500);reload();
+  connect(&countdown,&QTimer::timeout,this,[this]{refreshTime();});countdown.start(250);poll.start(1500);reload();
  }
  void choose(bool on){
   QSignalBlocker block(tree);selected.clear();
@@ -190,9 +219,22 @@ struct Dialog:QDialog {
   summary->setText(QString("표시 %1    적용 %2    미적용 %3    선택 %4").arg(total).arg(found).arg(total-found).arg(add+del));
   apply->setEnabled(!busy&&add);remove->setEnabled(!busy&&del);
  }
+ std::future<QSet<QString>> fileCheck;
+ QSet<QString> absent;
  void reload(){
   if(busy)return;
   Scan scan;QSet<Id> roots;
+  if(fileCheck.valid()&&fileCheck.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+   absent=fileCheck.get();
+  if(!fileCheck.valid()){
+   QSet<QString> paths;
+   for(const auto &row:scan.rows)if(!row.path.isEmpty())paths.insert(row.path);
+   if(!paths.isEmpty())fileCheck=std::async(std::launch::async,[paths]{
+    QSet<QString> unavailable;
+    for(const auto &path:paths)if(!QFileInfo(path).isFile())unavailable.insert(path);
+    return unavailable;
+   });
+  }
   for(int i=0;i<scenes->count();++i)if(scenes->item(i)->checkState()==Qt::Checked)roots.insert(scenes->item(i)->data(Qt::UserRole).toByteArray());
   QSignalBlocker guard(scenes),block(tree);
   int old=scenes->verticalScrollBar()->value();scenes->clear();
@@ -214,6 +256,8 @@ struct Dialog:QDialog {
    QString names=i->scenes.join(", ");
    if(!query.isEmpty()&&!names.contains(query,Qt::CaseInsensitive)&&!i->name.contains(query,Qt::CaseInsensitive))continue;
    QString state=i->applied?"적용됨":i->valid?"미적용":"로컬 파일 없음";
+   if(absent.contains(i->path))state+=" · 파일 접근 불가";
+   else if(i->error)state+=" · 파일/디코더 오류";
    if(i->live)state+=" · 출력 보호";
    auto *item=new QTreeWidgetItem(tree,{i->name,names,state});
    item->setToolTip(1,names);item->setData(0,Qt::UserRole,i.key());item->setData(0,Qt::UserRole+1,i->applied);
@@ -221,7 +265,7 @@ struct Dialog:QDialog {
    if(!locked&&selected.contains(i.key()))keep.insert(i.key());
    item->setCheckState(0,keep.contains(i.key())?Qt::Checked:Qt::Unchecked);item->setDisabled(locked);
   }
-  selected=keep;tree->sortItems(0,Qt::AscendingOrder);tree->verticalScrollBar()->setValue(old);counts();
+  selected=keep;tree->sortItems(0,Qt::AscendingOrder);tree->verticalScrollBar()->setValue(old);refreshTime();counts();
  }
  void start(bool del){
   if(busy||selected.isEmpty())return;
