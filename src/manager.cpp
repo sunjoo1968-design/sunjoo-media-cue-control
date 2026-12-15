@@ -23,7 +23,7 @@
 
 namespace {
 constexpr auto filterId="sunjoo_media_cue_control";
-constexpr auto title="Media Cue Control";
+constexpr auto title="SJ-Media Cue";
 constexpr auto setting="sunjoo_media_cue_auto";
 using Id=QByteArray;
 bool media(obs_source_t *s){
@@ -121,11 +121,13 @@ struct Dialog:QDialog {
  QPushButton *apply=new QPushButton("선택 필터 적용"),*remove=new QPushButton("선택 필터 제거");
  QSet<Id> selected;
  QList<Id> queue;
+ QSet<Id> retry;
+ QStringList errors;
  bool busy=false,removing=false;
  int done=0,skipped=0,failed=0;
  QTimer poll;
  explicit Dialog(QWidget *parent):QDialog(parent){
-  setObjectName("cueManager");setWindowTitle("Media Cue Control 일괄 관리");
+  setObjectName("cueManager");setWindowTitle("SJ-Media Cue 일괄 관리");
   setAttribute(Qt::WA_DeleteOnClose);resize(800,540);
   auto *box=new QVBoxLayout(this);box->setSpacing(10);
   auto *bar=new QHBoxLayout;box->addLayout(bar);
@@ -225,19 +227,31 @@ struct Dialog:QDialog {
   if(busy||selected.isEmpty())return;
   const auto ids=selected.values();
   QPointer<QDialog> guard(this);
-  if(del&&QMessageBox::question(this,"Media Cue Control 제거","선택한 소스의 Media Cue Control과 저장된 In/Out 설정을 제거합니다. 공유 장면에도 반영됩니다. 계속할까요?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+  if(del&&QMessageBox::question(this,"SJ-Media Cue 제거","선택한 소스의 SJ-Media Cue과 저장된 In/Out 설정을 제거합니다. 공유 장면에도 반영됩니다. 계속할까요?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
   if(!guard||!ready)return;
+  retry.clear();errors.clear();status->setToolTip({});
   queue=ids;busy=true;removing=del;done=skipped=failed=0;
   setEnabled(false);counts();step();
  }
  void step(){
   for(int i=0;i<4&&!queue.isEmpty();++i){
-   auto r=change(queue.takeFirst(),removing);
-   if(r==Done)++done;else if(r==Skipped)++skipped;else ++failed;
+   const auto id=queue.takeFirst();
+   auto r=change(id,removing);
+   if(r==Done)++done;else if(r==Skipped)++skipped;else {
+    ++failed;retry.insert(id);
+    auto *source=obs_get_source_by_uuid(id.constData());
+    const QString label=source?QString::fromUtf8(obs_source_get_name(source)):QString::fromUtf8(id);
+    obs_source_release(source);
+    errors.append(label+(removing?" — 필터 제거 확인 실패":" — 필터 생성 또는 연결 실패"));
+   }
   }
   status->setText(QString("%1   성공 %2   제외 %3   실패 %4   남음 %5").arg(removing?"제거":"적용").arg(done).arg(skipped).arg(failed).arg(queue.size()));
   if(!queue.isEmpty()){QTimer::singleShot(35,this,[this]{step();});return;}
-  busy=false;setEnabled(true);selected.clear();reload();if(done)obs_frontend_save();
+  if(failed){
+   status->setToolTip(errors.join("\n").toHtmlEscaped().replace("\n","<br>"));
+   status->setText(status->text()+" · 실패 항목 재선택 (마우스를 올려 확인)");
+  }
+  busy=false;setEnabled(true);selected=retry;reload();if(done)obs_frontend_save();
  }
 };
 QSet<Id> pending;

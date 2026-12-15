@@ -656,7 +656,7 @@ static void managerTest(){
   obs_source_release(s);
  }
  QTimer::singleShot(1200,[=]{
-  for(auto *action:root->findChildren<QAction*>())if(action->text()=="Media Cue Control"){action->trigger();break;}
+  for(auto *action:root->findChildren<QAction*>())if(action->text()=="SJ-Media Cue" || action->text()=="Media Cue Control"){action->trigger();break;}
   auto *d=root->findChild<QDialog*>("cueManager");
   check(d!=nullptr,"Tools opens manager");
   if(!d){obs_scene_release(nested);finish(live,a,b);return;}

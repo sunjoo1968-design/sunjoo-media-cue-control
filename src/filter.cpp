@@ -16,7 +16,7 @@
 #include "range-cache.hpp"
 
 OBS_DECLARE_MODULE()
-MODULE_EXPORT const char *obs_module_name(void) { return "Media Cue Control"; }
+MODULE_EXPORT const char *obs_module_name(void) { return "SJ-Media Cue"; }
 MODULE_EXPORT const char *obs_module_description(void) { return "Visible media preview cue / play on transition."; }
 MODULE_EXPORT const char *obs_module_author(void) { return "SunjooAn"; }
 
@@ -117,7 +117,9 @@ struct FirstPictures {
   if(!job.valid()||job.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
   auto image=job.get();
   if(!image)return;
-  size_t n=image->linesize[0]*image->height+(image->linesize[1]+image->linesize[2])*((image->height+1)/2);
+  const size_t n=size_t(image->linesize[0])*image->height+
+   (size_t(image->linesize[1])+image->linesize[2])*((image->height+1)/2);
+  if(n>64ull*1024*1024||items.count(pending))return;
   reserve(n);
   items.emplace(pending,Item{image,n,os_gettime_ns()});bytes+=n;
  }
@@ -132,9 +134,8 @@ struct FirstPictures {
   if(job.valid())return false;
   pending=key(file);
   if(pending.empty()||items.count(pending))return true;
-  reserve(1920ull*1080*3/2);
   try{job=std::async(std::launch::async,[this,file]()->Image{
-   try{return cue_range::firstPicture(file,cancel);}catch(...){return {};}
+   try{auto frame=cue_range::firstPicture(file,cancel);return frame&&key(file)==pending?frame:Image{};}catch(...){return {};}
   });}catch(...){}
   return true;
  }
@@ -597,7 +598,7 @@ struct Control {
     return;
    }
   }
-
+  
   if(image){std::atomic_store(&still,image);stillIn=cueIn;showStill(source);}
   preparing=false;armed=!active;
   if(active){freezeVideo=false;playNative(source,false);}
@@ -909,7 +910,7 @@ struct Control {
   return wasActive?"프로그램 재생 중":"프리뷰 대기 — 선택한 In 지점 정지";
  }
 };
-const char *name(void*) {return "Media Cue Control";}
+const char *name(void*) {return "SJ-Media Cue";}
 obs_properties_t *properties(void *data) {
  auto *p=obs_properties_create();
 

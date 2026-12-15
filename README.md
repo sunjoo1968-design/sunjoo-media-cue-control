@@ -1,3 +1,11 @@
+# SJ-Media Cue
+
+SunjooAn · v0.8.18 · OBS 33 전용 · Windows x64
+
+일괄 처리 실패 시 재시도 가능한 항목을 다시 선택합니다. 결과에 마우스를 올려 실패 목록을 확인하세요. 이전 버전의 설치 및 배포 기록은 아래에 보존합니다. 이번 버전은 ZIP 내 설치 안내를 따르세요.
+
+---
+
 # Media Cue Control 0.8.17
 
 SunjooAn · Windows x64 · OBS 32.2.2 / 33.0.3

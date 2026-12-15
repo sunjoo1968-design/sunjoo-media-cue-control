@@ -157,7 +157,7 @@ class Editor final:public QDialog {
  }
 public:
  Editor(obs_source_t *filter,QString parentUuid,QString path,double in,double out):QDialog(static_cast<QWidget*>(obs_frontend_get_main_window())),filter_(obs_source_get_weak_source(filter)),path_(std::move(path)),owner_(QString::fromUtf8(obs_source_get_uuid(filter))),parentUuid_(std::move(parentUuid)){
-  setObjectName("sunjoo_cue_editor");setProperty("owner_uuid",owner_);setWindowTitle(QString::fromUtf8("Media Cue Control — 구간 편집"));setAttribute(Qt::WA_DeleteOnClose);setModal(false);resize(1000,850);setMinimumSize(760,680);
+  setObjectName("sunjoo_cue_editor");setProperty("owner_uuid",owner_);setWindowTitle(QString::fromUtf8("SJ-Media Cue — 구간 편집"));setAttribute(Qt::WA_DeleteOnClose);setModal(false);resize(1000,850);setMinimumSize(760,680);
   in_=int64_t(std::max(0.0,in)*1000);out_=int64_t(std::max(0.0,out)*1000);requested_=in_;
   auto *layout=new QVBoxLayout(this);layout->setSpacing(10);auto *file=new QLabel(QFileInfo(path_).fileName(),this);file->setToolTip(path_);file->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(file);
   canvas_=new Canvas(this);layout->addWidget(canvas_,1);clock_=new QLabel(this);layout->addWidget(clock_);
