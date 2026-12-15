@@ -20,7 +20,7 @@ foreach($caseName in $Cases){
   [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $zip).Path,$rt)
   New-Item -ItemType File -Path "$rt/portable_mode.txt" -Force | Out-Null
   if($v -eq '33'){
-   New-Item -Type Directory -Path "$rt/plugins/filter-frontend-test/data","$rt/plugins/sunjoo-media-cue-filter/data" -Force | Out-Null
+   New-Item -Type Directory -Path "$rt/plugins/filter-frontend-test/data","$rt/plugins/sj-media-cue/data" -Force | Out-Null
    Set-Content "$rt/plugins/filter-frontend-test/data/manifest.json" '{"name":"filter-frontend-test","id":"com.sunjooan.test.filter","version":"0.1.0","authors":["SunjooAn"],"os_arch":"windows-x64","urls":{}}' -Encoding ascii
   }
  }
@@ -28,10 +28,10 @@ foreach($caseName in $Cases){
  $cfg="$rt/config/obs-studio"
  $build="$root/build$v"
  $front=if($v -eq '32'){"$rt/obs-plugins/64bit"}else{"$rt/plugins/filter-frontend-test"}
- $dest=if($v -eq '32'){$front}else{"$rt/plugins/sunjoo-media-cue-filter"}
- $base=if($v -eq '32'){"$root/release-0.8.16/obs32/obs-plugins/64bit"}else{"$root/release-0.8.16/obs33/plugins/sunjoo-media-cue-filter"}
- $dll=if($choice -eq 'base'){"$base/sunjoo-media-cue-filter.dll"}else{"$build/Release/sunjoo-media-cue-filter.dll"}
- Copy-Item -LiteralPath $dll -Destination "$dest/sunjoo-media-cue-filter.dll" -Force
+ $dest=if($v -eq '32'){$front}else{"$rt/plugins/sj-media-cue"}
+ $base=if($v -eq '32'){"$root/release-0.8.16/obs32/obs-plugins/64bit"}else{"$root/release-0.8.16/obs33/plugins/sj-media-cue"}
+ $dll=if($choice -eq 'base'){"$base/sj-media-cue.dll"}else{"$build/Release/sj-media-cue.dll"}
+ Copy-Item -LiteralPath $dll -Destination "$dest/sj-media-cue.dll" -Force
  Copy-Item -LiteralPath "$build/Release/filter-frontend-test.dll" -Destination $front -Force
  if($v -eq '33'){
   $manifest=if($choice -eq 'base'){"$base/data/manifest.json"}else{"$build/manifest.json"}
@@ -84,4 +84,4 @@ foreach($caseName in $Cases){
  if($p.ExitCode -ne 0 -or !$body.Contains("SunjooAn $ver / OBS $v") -or !$body.Contains('[FILTER-UI] COMPLETE')){throw "Wrong build or incomplete UI test $caseName"}
  if(!$body.Contains('[FILTER-UI] COMPLETE failures=0') -or !$body.Contains('Number of memory leaks: 0')){$failed+=$caseName}
 }
-if($failed.Count){throw "Review failed cases in $lab/logs — $($failed -join ', ')"}
+if($failed.Count){throw "Review failed cases in $lab/logs — $($failed -join ', ')"} 

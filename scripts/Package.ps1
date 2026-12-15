@@ -23,7 +23,7 @@ foreach($cueMajor in @('32','33')){
   if($cuePasses -ne $cueCases[$cueCase] -or $cueLog -match '\[FILTER-UI\] FAIL:' -or $cueLog -notmatch 'COMPLETE failures=0' -or $cueLog -notmatch 'Number of memory leaks: 0'){throw "Invalid UI $cueCase $cueMajor result"}
   $cueCounts[$cueCase]=$cuePasses
  }
- $cueDll=Get-Item "$cueRoot/build$cueMajor/Release/sunjoo-media-cue-filter.dll"
+ $cueDll=Get-Item "$cueRoot/build$cueMajor/Release/sj-media-cue.dll"
  if([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($cueDll.FullName)).Contains('[DEBUG-')){throw 'Diagnostic instrumentation found in production DLL'}
  if($cueDll.VersionInfo.FileVersion -ne $cueVersion -or $cueDll.VersionInfo.CompanyName -ne 'SunjooAn'){throw 'DLL version/creator mismatch'}
  $cueRecord=Get-Content "$cueRoot/tests/recording$cueMajor.json" -Raw | ConvertFrom-Json

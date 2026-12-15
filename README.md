@@ -1,3 +1,6 @@
+> SJ-Media Cue 0.8.21 · SunjooAn · OBS 33 Windows x64 · 패키지 sj1
+> 설치 위치는 plugins/sj-media-cue/sj-media-cue.dll 입니다. 이전 sunjoo-media-cue-filter 폴더와 중복 설치하지 마세요. sj1 ZIP의 Install-SJ33.ps1로 이전합니다. 아래 과거 배포 경로보다 이 안내를 우선합니다.
+
 # SJ-Media Cue
 
 SunjooAn · v0.8.21 · OBS 33 전용 · Windows x64

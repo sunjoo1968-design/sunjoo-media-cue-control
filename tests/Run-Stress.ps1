@@ -16,7 +16,7 @@ Copy-Item -LiteralPath "$cueRuntime/bin/64bit/obs-ffmpeg-mux.exe" -Destination "
 $cuePriorPath=$env:PATH
 try{
  $env:PATH="$cueRuntime/bin/64bit;"+$env:PATH
- $cueArgs=@($cueRuntime,"$cueBuild/sunjoo-media-cue-filter.dll","$PSScriptRoot/fixtures",'record','hd','practical')
+ $cueArgs=@($cueRuntime,"$cueBuild/sj-media-cue.dll","$PSScriptRoot/fixtures",'record','hd','practical')
  $cueSuffix=if($NativeBaseline){'-native'}else{''}
  if($NativeBaseline){$cueArgs+='native'}
  if($Steady){$cueArgs+='steady'}

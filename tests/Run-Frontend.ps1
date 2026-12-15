@@ -10,11 +10,11 @@ $cueRuntime=(Resolve-Path -LiteralPath $RuntimeRoot).Path
 if(!$cueRuntime.StartsWith($cueWorkspace,[StringComparison]::OrdinalIgnoreCase)){throw 'UI tests may run only in an isolated runtime inside this workspace.'}
 $cueBuild=Join-Path $cueRoot "build$ObsMajor"
 if($ObsMajor -eq '33'){
- Copy-Item "$cueBuild/Release/sunjoo-media-cue-filter.dll" "$cueRuntime/plugins/sunjoo-media-cue-filter/" -Force
- Copy-Item "$cueBuild/manifest.json" "$cueRuntime/plugins/sunjoo-media-cue-filter/data/manifest.json" -Force
+ Copy-Item "$cueBuild/Release/sj-media-cue.dll" "$cueRuntime/plugins/sj-media-cue/" -Force
+ Copy-Item "$cueBuild/manifest.json" "$cueRuntime/plugins/sj-media-cue/data/manifest.json" -Force
  Copy-Item "$cueBuild/Release/filter-frontend-test.dll" "$cueRuntime/plugins/filter-frontend-test/" -Force
 }else{
- Copy-Item "$cueBuild/Release/sunjoo-media-cue-filter.dll" "$cueRuntime/obs-plugins/64bit/" -Force
+ Copy-Item "$cueBuild/Release/sj-media-cue.dll" "$cueRuntime/obs-plugins/64bit/" -Force
  Copy-Item "$cueBuild/Release/filter-frontend-test.dll" "$cueRuntime/obs-plugins/64bit/" -Force
 }
 $cueFlags=@('FILTER_TEST_WEBM','FILTER_TEST_RANGE','FILTER_TEST_PREVIEW_AUDIO','FILTER_TEST_EDITOR','FILTER_TEST_FRACTIONAL','FILTER_TEST_STANDBY','FILTER_TEST_STANDBY_IN','FILTER_TEST_REPLAY','FILTER_TEST_EOF','FILTER_TEST_REPLAY_IN','FILTER_TEST_RESET','FILTER_TEST_FIRST_CUE','FILTER_TEST_FIRST_CUE_EARLY','FILTER_TEST_LOOP_CUT','FILTER_TEST_PREVIEW_PLAY')
