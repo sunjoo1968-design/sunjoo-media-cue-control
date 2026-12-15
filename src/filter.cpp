@@ -113,18 +113,28 @@ struct FirstPictures {
   if(ec)return {};
   return path+"|"+std::to_string(size)+"|"+std::to_string(time.time_since_epoch().count());
  }
+ size_t budget=64ull*1024*1024;
+ uint64_t checkAt=0;
+ void checkMemory(){
+  const auto now=os_gettime_ns();
+  if(now<checkAt)return;
+  checkAt=now+1000000000ull;
+  const auto freeBytes=os_get_sys_free_size();
+  budget=!freeBytes?64ull<<20:freeBytes<(512ull<<20)?0:freeBytes<(1024ull<<20)?16ull<<20:64ull<<20;
+  reserve(0);
+ }
  void collect(){
   if(!job.valid()||job.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
   auto image=job.get();
   if(!image)return;
   const size_t n=size_t(image->linesize[0])*image->height+
    (size_t(image->linesize[1])+image->linesize[2])*((image->height+1)/2);
-  if(n>64ull*1024*1024||items.count(pending))return;
+  if(n>budget||items.count(pending))return;
   reserve(n);
   items.emplace(pending,Item{image,n,os_gettime_ns()});bytes+=n;
  }
  void reserve(size_t n){
-  while(!items.empty()&&bytes+n>64ull*1024*1024){
+  while(!items.empty()&&bytes+n>budget){
    auto victim=std::min_element(items.begin(),items.end(),[](auto &a,auto &b){return a.second.used<b.second.used;});
    bytes-=victim->second.bytes;items.erase(victim);
   }
@@ -158,7 +168,7 @@ struct Control {
  uint64_t warmRevision=UINT64_MAX;
  bool warmDone=false;
  void warmPicture(obs_source_t *source){
-  if(!firstOpen||inMs||outMs||managed)return;
+  if(!pictures.budget||!firstOpen||inMs||outMs||managed)return;
   const auto rev=parentRevision.load();
   if(warmRevision!=rev){warmRevision=rev;warmDone=false;}
   if(warmDone)return;
@@ -192,6 +202,9 @@ struct Control {
  std::atomic<int64_t> audioOut{0};
  std::atomic<bool> preparing{false};
  bool priming=false, rangeEnded=false, offStopped=false, rangeLoop=false, invalidRange=false, waitingRestart=false;
+ std::atomic<int> warning{10},critical{5};
+ std::atomic<bool> flash{false};
+ int64_t rangeDecoderAt=0;
  int outAction=0;
  std::atomic<int64_t> remaining{-1};
  void finishRange(obs_source_t *source){
@@ -356,13 +369,13 @@ struct Control {
    // seek/preload still immediately; the next tick silently re-cues the target.
    c->showStill(source);
   }else if(source&&obs_source_enabled(c->self)){
-   c->previewStopRequest=true;
+   c->playRequest=false;c->restartRequest=false;c->previewStopRequest=true;
   }
  }
- static void played(void *data,calldata_t*){auto *c=static_cast<Control*>(data);if(!consume(c->ownPlays))c->playRequest=true;}
+ static void played(void *data,calldata_t*){auto *c=static_cast<Control*>(data);if(!consume(c->ownPlays)){c->previewStopRequest=false;c->playRequest=true;}}
  static void paused(void *data,calldata_t*){consume(static_cast<Control*>(data)->ownPauses);}
  static void finished(void *data,calldata_t *event){auto *c=static_cast<Control*>(data);auto *s=static_cast<obs_source_t*>(calldata_ptr(event,"source"));if(s&&!c->preparing&&!c->programHold&&obs_source_enabled(c->self)&&obs_source_active(s)){c->ended=true;c->mutePreview=true;}}
- static void restarted(void *data,calldata_t *event){auto *c=static_cast<Control*>(data);const bool internal=consume(c->ownRestarts);if(c->programHold){auto *source=static_cast<obs_source_t*>(calldata_ptr(event,"source"));if(source)c->showStill(source);if(internal&&c->releasingZero.exchange(false))c->programHold=false;}if(!internal){c->restartRequest=true;c->playRequest=true;}}
+ static void restarted(void *data,calldata_t *event){auto *c=static_cast<Control*>(data);const bool internal=consume(c->ownRestarts);if(c->programHold){auto *source=static_cast<obs_source_t*>(calldata_ptr(event,"source"));if(source)c->showStill(source);if(internal&&c->releasingZero.exchange(false))c->programHold=false;}if(!internal){c->previewStopRequest=false;c->restartRequest=true;c->playRequest=true;}}
  static void parentUpdated(void *data,calldata_t*){++static_cast<Control*>(data)->parentRevision;}
  explicit Control(obs_source_t *source) : self(source) {proc_handler_add(obs_source_get_proc_handler(self),"void cue_metrics(out int range_cache_bytes, out int visibility_queries, out int visibility_scans, out int prepare_requests, out int prepares, out int coalesced)",[](void *d,calldata_t *v){auto *c=static_cast<Control*>(d);calldata_set_int(v,"range_cache_bytes",cue_range::reservedBytes());calldata_set_int(v,"visibility_queries",visibility.queries);calldata_set_int(v,"visibility_scans",visibility.scans);calldata_set_int(v,"prepare_requests",c->prepareRequests);calldata_set_int(v,"prepares",c->prepares);calldata_set_int(v,"coalesced",c->coalesced);},this);}
  ~Control() { cancelWindow=true;if(nextWindow.valid())nextWindow.wait();cancelPoster=true;if(posterJob.valid())posterJob.wait();detach(); }
@@ -427,6 +440,9 @@ struct Control {
   std::lock_guard<std::recursive_mutex> lock(mutex);
   auto value=[](double v)->int64_t{return std::isfinite(v)?int64_t(std::clamp(v,0.0,604800.0)*1000.0+0.5):0;};
   auto in=value(obs_data_get_double(settings,"in_seconds")),out=value(obs_data_get_double(settings,"out_seconds"));
+  warning=int(std::clamp<long long>(obs_data_get_int(settings,"warning_s"),0,3600));
+  critical=int(std::clamp<long long>(obs_data_get_int(settings,"critical_s"),0,3600));
+  flash=obs_data_get_bool(settings,"flash_end");
   outAction=int(obs_data_get_int(settings,"out_action"));
   if(in!=inMs||out!=outMs){inMs=in;outMs=out;++revision;}
  }
@@ -614,6 +630,7 @@ struct Control {
  }
  void tick() {
   std::lock_guard<std::recursive_mutex> lock(mutex);
+  pictures.checkMemory();
   if(!playingRange&&nextWindow.valid()){
    cancelWindow=true;
    if(nextWindow.wait_for(std::chrono::seconds(0))==std::future_status::ready)nextWindow.get();
@@ -684,7 +701,7 @@ struct Control {
     // A never-opened native source needs no cleanup and is not a suspended
     // source. Preserve its normal first activation instead of restarting twice.
     if(obs_source_media_get_state(source)==OBS_MEDIA_STATE_NONE&&obs_source_media_get_duration(source)==0){obs_source_release(source);return;}
-    if(now-idleAt>=5000000000ull&&now>=nextIdleRelease){
+    if(now-idleAt>=(pictures.budget<(64ull<<20)?1000000000ull:5000000000ull)&&now>=nextIdleRelease){
      auto *settings=obs_source_get_settings(source);
      if(obs_data_get_bool(settings,"is_local_file")){
       idleOptions=obs_data_get_string(settings,"ffmpeg_options");auto *saved=obs_source_get_settings(self);obs_data_set_string(saved,"idle_original_options",idleOptions.c_str());obs_data_set_bool(saved,"idle_restore_pending",true);obs_data_release(saved);
@@ -711,7 +728,7 @@ struct Control {
    inspectedTrimmed=trimmed;
    auto *settings=obs_source_get_settings(source);
    localFile=obs_data_get_bool(settings,"is_local_file");
-   canCacheRange=localFile&&obs_data_get_int(settings,"speed_percent")==100&&
+   canCacheRange=pictures.budget>0&&localFile&&obs_data_get_int(settings,"speed_percent")==100&&
                  obs_data_get_int(settings,"color_range")==VIDEO_RANGE_DEFAULT&&
                  !*obs_data_get_string(settings,"ffmpeg_options")&&
                  !*obs_data_get_string(settings,"input_format");
@@ -752,7 +769,7 @@ struct Control {
   if(obs_source_async_unbuffered(source)!=unbuffered)
    obs_source_set_async_unbuffered(source,unbuffered);
   auto state=obs_source_media_get_state(source);
-  const auto duration=(unloaded||trimmed||outMs>0)?obs_source_media_get_duration(source):0;
+  const auto duration=(active||unloaded||trimmed||outMs>0)?obs_source_media_get_duration(source):0;
   // If a return raced the deferred close, OBS already opened this source at
   // frame zero. Preserve that fresh live playback instead of restarting again.
   if(unloaded&&active&&state==OBS_MEDIA_STATE_PLAYING&&duration>0&&inMs==0)unloaded=false;
@@ -774,7 +791,22 @@ struct Control {
    const bool leavingPreviewPlayback=std::exchange(previewPlayback,false);
    if(leavingPreviewPlayback){playRequest=false;restartRequest=false;}
    if(programHold||preparing)remaining=-1;
-   if(playingRange&&(stopRequest||playRequest||restartRequest))playingRange.reset();
+   if(playingRange){
+    const auto decoder=obs_source_media_get_time(source);
+    const bool sought=std::abs(decoder-rangeDecoderAt)>120;
+    if(stopRequest||restartRequest||playRequest||sought){
+     // A native seek or Play takes ownership back from the cached window.
+     // Invalidate the queued window before any late frames can be published.
+     playingRange.reset();cancelWindow=true;++runGeneration;
+     if(!stopRequest&&!restartRequest){
+      freezeVideo=false;mutePreview=false;
+      if(!sought&&playRequest){
+       const auto elapsed=(obs_get_video_frame_time()-rangeStart)/1000000;
+       obs_source_media_set_time(source,std::min<int64_t>(runOut,runIn+int64_t(elapsed)));
+      }
+     }
+    }
+   }
    if(playingRange){
     outputPreparedRange(source);
     obs_source_release(source);
@@ -818,6 +850,7 @@ struct Control {
       playingRange=prepared->range;
       ++runGeneration;windowIn=runIn;windowOut=playingRange->endMs;
       rangeStart=obs_get_video_frame_time();
+      rangeDecoderAt=obs_source_media_get_time(source);
       rangePicture=rangeSample=0;
       freezeVideo=true;mutePreview=true;armed=false;wasActive=true;wasShowing=showing;
       outputPreparedRange(source);
@@ -931,6 +964,9 @@ obs_properties_t *properties(void *data) {
 
  obs_properties_add_button2(p,"edit_range","영상 보면서 구간 편집…",[](obs_properties_t*,obs_property_t*,void *d){return d&&static_cast<Control*>(d)->edit();},data);
  auto *in=obs_properties_add_float(p,"in_seconds","In 시작 지점 (초)",0,604800,0.001);obs_property_float_set_suffix(in," 초");
+ obs_properties_add_int(p,"warning_s","노란색 알림 (초, 0 = 끔)",0,3600,1);
+ obs_properties_add_int(p,"critical_s","빨간색 알림 (초, 0 = 끔)",0,3600,1);
+ obs_properties_add_bool(p,"flash_end","종료 시 관리창 남은 시간 3초간 점멸");
  auto *action=obs_properties_add_list(p,"out_action","Out 동작 (반복 해제 시)",OBS_COMBO_TYPE_LIST,OBS_COMBO_FORMAT_INT);
  obs_property_list_add_int(action,"마지막 화면 유지",0);
  obs_property_list_add_int(action,"In으로 돌아가 대기",1);
@@ -953,9 +989,14 @@ bool obs_module_load() {
  obs_source_info info={};info.id="sunjoo_media_cue_control";info.type=OBS_SOURCE_TYPE_FILTER;
  info.output_flags=OBS_SOURCE_ASYNC_VIDEO|OBS_SOURCE_AUDIO;
  info.get_name=name;
+ info.get_defaults=[](obs_data_t *d){obs_data_set_default_int(d,"warning_s",10);obs_data_set_default_int(d,"critical_s",5);};
  info.create=[](obs_data_t *settings,obs_source_t *s)->void*{auto *c=new Control(s);c->update(settings);
- proc_handler_add(obs_source_get_proc_handler(s),"void sj_remaining(out int ms)",[](void *data,calldata_t *cd){
-  calldata_set_int(cd,"ms",static_cast<Control*>(data)->remaining.load());
+ proc_handler_add(obs_source_get_proc_handler(s),"void sj_remaining(out int ms, out int warning, out int critical, out bool flash)",[](void *data,calldata_t *cd){
+  auto *cue=static_cast<Control*>(data);
+  calldata_set_int(cd,"ms",cue->remaining.load());
+  calldata_set_int(cd,"warning",cue->warning.load());
+  calldata_set_int(cd,"critical",cue->critical.load());
+  calldata_set_bool(cd,"flash",cue->flash.load());
  },c);return c;};
  info.update=[](void *p,obs_data_t *s){static_cast<Control*>(p)->update(s);};
  info.destroy=[](void *p){delete static_cast<Control*>(p);};

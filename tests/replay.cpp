@@ -30,6 +30,24 @@ int main(int argc,char **argv){
  obs_source_add_audio_capture_callback(clip.source,audio,nullptr);auto sound=audioSamples.load();obs_source_media_play_pause(clip.source,false);check(until([&]{auto t=obs_source_media_get_time(clip.source);return obs_source_media_get_state(clip.source)==OBS_MEDIA_STATE_PLAYING&&t>600&&t<1100;},1800),"Play directly after Out replays from In without Stop");sleep(150);check(render(clip.source)!=last&&audioSamples>sound+1000,"Out replay advances GPU picture and actual audio");obs_source_remove_audio_capture_callback(clip.source,audio,nullptr);
  check(until([&]{return at(1200);},2500),"Replay pauses at Out again");obs_source_media_play_pause(clip.source,false);check(until([&]{return obs_source_media_get_state(clip.source)==OBS_MEDIA_STATE_PLAYING&&obs_source_media_get_time(clip.source)<1000;},1800),"Repeated Play after Out starts another playthrough");
  obs_source_media_stop(clip.source);check(until([&]{return at(500);}),"Manual Stop keeps In standby");range(0,0);check(until([&]{return at(0);}),"Range reset for pause test");obs_source_media_play_pause(clip.source,false);sleep(500);obs_source_media_play_pause(clip.source,true);sleep(120);auto paused=obs_source_media_get_time(clip.source);obs_source_media_play_pause(clip.source,false);check(until([&]{return obs_source_media_get_time(clip.source)>paused+100;},1500),"Ordinary Pause resumes without rewinding");
+ auto *alert=obs_source_get_settings(clip.filter);
+ obs_data_set_int(alert,"warning_s",17);obs_data_set_int(alert,"critical_s",4);
+ obs_data_set_bool(alert,"flash_end",true);obs_source_update(clip.filter,alert);obs_data_release(alert);
+ auto countdown=[&]{
+  calldata_t cd={};
+  bool ok=proc_handler_call(obs_source_get_proc_handler(clip.filter),"sj_remaining",&cd)&&
+    calldata_int(&cd,"warning")==17&&calldata_int(&cd,"critical")==4&&
+    calldata_bool(&cd,"flash")&&calldata_int(&cd,"ms")>0;
+  calldata_free(&cd);return ok;
+ };
+ check(until(countdown,1500),"Custom alerts and remaining duration without Out");
+ for(int n=0;n<8;++n){
+  obs_source_media_stop(clip.source);obs_source_media_play_pause(clip.source,false);
+  sleep(60);obs_source_media_set_time(clip.source,500+n*40);sleep(50);
+ }
+ obs_source_media_restart(clip.source);
+ check(until([&]{return obs_source_media_get_state(clip.source)==OBS_MEDIA_STATE_PLAYING&&
+  obs_source_media_get_time(clip.source)>300&&countdown();},2500),"Rapid stop/play/seek recovers on restart");
  auto atEnd=[](const Clip &clip){auto *props=obs_source_properties(clip.filter);std::string status=obs_property_description(obs_properties_get(props,"status"));obs_properties_destroy(props);return status.find("재생 완료")!=std::string::npos&&obs_source_media_get_state(clip.source)==OBS_MEDIA_STATE_PAUSED;};
  auto *shortScene=obs_scene_create("Short media replay");auto shortClip=make(shortScene,fixtures/"cue-test.mp4","Short whole media");obs_transition_set(cut,obs_scene_get_source(shortScene));check(until([&]{return atEnd(shortClip);},7000),"Non-looping whole media reaches native EOF");sleep(100);auto end=render(shortClip.source);sleep(250);check(render(shortClip.source)==end,"Whole-file EOF holds final GPU picture");
  obs_source_add_audio_capture_callback(shortClip.source,audio,nullptr);sound=audioSamples.load();obs_source_media_play_pause(shortClip.source,false);check(until([&]{auto t=obs_source_media_get_time(shortClip.source);return t>150&&t<1800&&render(shortClip.source)!=end&&audioSamples>sound+1000;},2200),"Play at whole-file EOF replays first video and audio");obs_source_remove_audio_capture_callback(shortClip.source,audio,nullptr);
