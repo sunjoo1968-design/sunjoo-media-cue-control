@@ -5,6 +5,8 @@
 #include <QAbstractItemView>
 #include <memory>
 #include <QDialog>
+#include <QDockWidget>
+#include <QSpinBox>
 #include <QTimer>
 #include <QWidget>
 #include <QPixmap>
@@ -640,6 +642,10 @@ static obs_source_t *newMedia(const char *name){
  auto *s=obs_source_create("ffmpeg_source",name,settings,nullptr);obs_data_release(settings);return s;
 }
 static void managerTest(){
+ auto *host=static_cast<QWidget*>(obs_frontend_get_main_window());
+ if(auto *dock=host->findChild<QDockWidget*>("sj-media-cue-manager")){
+  dock->setFloating(true);dock->resize(720,880);dock->show();
+ }
  auto *root=static_cast<QWidget*>(obs_frontend_get_main_window());
  auto *a=obs_scene_create("Batch A"),*b=obs_scene_create("Batch B");
  auto *live=newMedia("Protected");obs_scene_add(a,live);
@@ -655,20 +661,23 @@ static void managerTest(){
    obs_source_filter_add(s,f);obs_source_release(f);}
   obs_source_release(s);
  }
- QTimer::singleShot(1200,[=]{
-  for(auto *action:root->findChildren<QAction*>())if(action->text()=="SJ-Media Cue" || action->text()=="Media Cue Control"){action->trigger();break;}
-  auto *d=root->findChild<QDialog*>("cueManager");
-  check(d!=nullptr,"Tools opens manager");
+ QTimer::singleShot(1800,[=]{
+  auto *dock=root->findChild<QDockWidget*>("sj-media-cue-manager");
+  auto *d=dock?dock->findChild<QWidget*>("cueManager"):nullptr;
+  check(d!=nullptr,"OBS dock registered");
   if(!d){obs_scene_release(nested);finish(live,a,b);return;}
   auto *tree=d->findChild<QTreeWidget*>();
-  check(tree->topLevelItemCount()==41,"40 sources including group and shared reference plus live source");
+  auto countRows=[tree]{int count=0;for(int n=0;n<tree->topLevelItemCount();n++)if(tree->topLevelItem(n)->data(0,Qt::UserRole).isValid())++count;return count;};
+  bool off=true;for(auto *c:d->findChildren<QCheckBox*>())off&=!c->isChecked();
+  check(off&&d->findChild<QSpinBox*>("speed_percent")->value()==100,"Unchecked defaults and speed 100");
+  check(countRows()==41,"40 sources including group and shared reference plus live source");
   auto *scope=d->findChild<QComboBox*>();scope->setCurrentIndex(1);
-  check(tree->topLevelItemCount()==1,"Non-studio preview scope follows current scene");
+  check(countRows()==1,"Non-studio preview scope follows current scene");
   scope->setCurrentIndex(2);auto *scenes=d->findChild<QListWidget*>();
   for(int j=0;j<scenes->count();++j)if(scenes->item(j)->text()=="Nested")scenes->item(j)->setCheckState(Qt::Checked);
-  auto *search=d->findChild<QLineEdit*>();search->setText("Batch");
-  check(tree->topLevelItemCount()==1,"Scene scope limits nested selection");scope->setCurrentIndex(0);search->setText("Batch 39");
-  check(tree->topLevelItemCount()==1,"Search by source");search->clear();
+  auto *search=d->findChild<QLineEdit*>("cueSearch");search->setText("Batch");
+  check(countRows()==1,"Scene scope limits nested selection");scope->setCurrentIndex(0);search->setText("Batch 39");
+  check(countRows()==1,"Search by source");search->clear();
   auto *all=d->findChild<QPushButton*>("cueAll");auto *apply=d->findChild<QPushButton*>("cueApply");
   all->click();apply->click();
   QTimer::singleShot(1400,[=]{
@@ -683,13 +692,41 @@ static void managerTest(){
    auto *autoBox=d->findChild<QCheckBox*>("cueAuto");
    check(!autoBox->isChecked(),"Auto off by default");autoBox->click();
    auto *extra=newMedia("Automatic");obs_scene_add(b,extra);
+   search->setText("Batch 2");auto *item=tree->findItems("Batch 2",Qt::MatchExactly).value(0);
+   if(item){
+    item->setCheckState(0,Qt::Checked);
+    tree->itemClicked(item,0);
+    for(auto key:{"looping","clear_on_media_end","hw_decode","linear_alpha"})d->findChild<QCheckBox*>(key)->click();
+    d->findChild<QSpinBox*>("speed_percent")->setValue(125);
+    d->findChild<QPushButton*>("cueNativeApply")->click();
+   }
    QTimer::singleShot(850,[=]{
+    auto *test=obs_get_source_by_name("Batch 2");
+    auto *opts=obs_source_get_settings(test);bool valid=obs_data_get_int(opts,"speed_percent")==125;
+    for(auto key:{"looping","clear_on_media_end","hw_decode","linear_alpha"})valid&=obs_data_get_bool(opts,key);
+    blog(LOG_INFO,"[FILTER-UI] loop=%d hw=%d clear=%d alpha=%d speed=%lld",int(obs_data_get_bool(opts,"looping")),int(obs_data_get_bool(opts,"hw_decode")),int(obs_data_get_bool(opts,"clear_on_media_end")),int(obs_data_get_bool(opts,"linear_alpha")),obs_data_get_int(opts,"speed_percent"));
+    check(valid,"Native media settings retained");
+    obs_data_release(opts);obs_source_release(test);
+    check(d->findChild<QWidget*>("sunjoo_cue_editor")!=nullptr,"Embedded range editor");
+    auto *reset=d->findChild<QPushButton*>("cueNativeReset");
+    reset->click();
+    auto *guard=d->findChild<QCheckBox*>("cueLock");guard->click();
+    check(!d->findChild<QPushButton*>("cueNativeApply")->isEnabled(),"Manual editing lock");
+    guard->click();
+    d->findChild<QPushButton*>("cueNativeApply")->click();
+    auto *again=obs_get_source_by_name("Batch 2");auto *config=obs_source_get_settings(again);
+    bool resetOk=obs_data_get_int(config,"speed_percent")==100;
+    for(auto key:{"looping","clear_on_media_end","hw_decode","linear_alpha"})resetOk&=!obs_data_get_bool(config,key);
+    check(resetOk,"All options off and speed 100 after reset");
+    obs_data_release(config);obs_source_release(again);
+    check(d->findChild<QWidget*>("cue_timeline")->property("thumbnail_count").toInt()>0,"Filmstrip generated");
+    check(d->findChild<QWidget*>("cue_timeline")->property("waveform_bins").toInt()>0,"Waveform generated");
     check(cueCount(extra)==1,"Automatic filter added");autoBox->click();
-    search->setText("Batch 39");all->click();
+    dock->grab().save(qEnvironmentVariable("SJ_CUE_SHOT"));search->setText("Batch 39");all->click();
     QTimer::singleShot(100,[]{if(auto *m=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))m->button(QMessageBox::Yes)->click();});
     d->findChild<QPushButton*>("cueRemove")->click();
     auto *s=obs_get_source_by_name("Batch 39");check(s&&!cueCount(s)&&cueCount(extra)==1,"Scoped removal leaves unselected source intact");obs_source_release(s);
-    d->close();obs_source_release(extra);obs_scene_release(nested);finish(live,a,b);
+    dock->close();dock->show();check(d->isVisible(),"Reopen dock");obs_source_release(extra);obs_scene_release(nested);finish(live,a,b);
    });
   });
  });

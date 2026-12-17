@@ -404,6 +404,12 @@ struct Control {
   }
   // v0.1.0 scene collections predate range-loop management.
   if(!obs_data_has_user_value(saved,"original_looping")){auto *settings=obs_source_get_settings(source);obs_data_set_bool(saved,"original_looping",obs_data_get_bool(settings,"looping"));obs_data_release(settings);}
+  auto *priv=obs_source_get_private_settings(source);
+  if(obs_data_get_bool(priv,"sj_media_cue_native_end")){
+   obs_data_set_bool(saved,"sj_native_end",true);
+   obs_data_set_bool(saved,"loop_setting_migrated",true);
+  }
+  obs_data_release(priv);
   nativeUnbuffered=obs_data_get_bool(saved,"original_unbuffered");
   obs_data_release(saved);
   auto *pending=obs_source_get_settings(self);
@@ -421,6 +427,7 @@ struct Control {
   auto *saved = obs_source_get_settings(self);
   if(idlePhase){if(std::string(obs_data_get_string(settings,"ffmpeg_options"))==idleOptions+" ")obs_data_set_string(settings,"ffmpeg_options",idleOptions.c_str());obs_data_set_bool(saved,"idle_restore_pending",false);idlePhase=0;}
   for (const char *key : options) {
+   if(!strcmp(key,"clear_on_media_end")&&obs_data_get_bool(saved,"sj_native_end"))continue;
    // Preserve a user change made while this controller was attached.
    if (restoringIdle||!obs_data_get_bool(settings,key))
     obs_data_set_bool(settings,key,obs_data_get_bool(saved,(std::string("original_")+key).c_str()));
@@ -746,8 +753,11 @@ struct Control {
     if(changed){ended=false;std::atomic_store(&still,std::shared_ptr<StillFrame>{});preloadIn=-1;++captureGeneration;stillIn=-1;captureIn=inMs;if(programHold)stopRequest=true;}
     path=std::move(current);
     bool settingsChanged=false;
-    for(const char *key:options) if(obs_data_get_bool(settings,key)) {obs_data_set_bool(settings,key,false);settingsChanged=true;}
     auto *saved=obs_source_get_settings(self);
+    for(const char *key:options){
+     if(!strcmp(key,"clear_on_media_end")&&obs_data_get_bool(saved,"sj_native_end"))continue;
+     if(obs_data_get_bool(settings,key)){obs_data_set_bool(settings,key,false);settingsChanged=true;}
+    }
     if(!obs_data_get_bool(saved,"loop_setting_migrated")){
      if(trimmed&&obs_data_get_bool(saved,"original_looping")&&!obs_data_get_bool(settings,"looping")){
       obs_data_set_bool(settings,"looping",true);

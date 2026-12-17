@@ -61,8 +61,8 @@ class Timeline final:public QWidget {
  std::deque<int64_t> thumbnailOrder_;
  bool showThumbnails_=false,showWaveform_=false;
  cue_editor::Waveform waveform_;QString waveMessage_;
- int barY()const{return 28+(showThumbnails_?66:0)+(showWaveform_?66:0);}
- void heightForOptions(){setFixedHeight(barY()+56);setProperty("thumbnails_visible",showThumbnails_);setProperty("waveform_visible",showWaveform_);publish();}
+ int waveHeight()const{return property("dock").toBool()?28:60;} int barY()const{return 28+(showThumbnails_?66:0)+(showWaveform_?waveHeight()+6:0);}
+ void heightForOptions(){setFixedHeight(barY()+(property("dock").toBool()?4:56));setProperty("thumbnails_visible",showThumbnails_);setProperty("waveform_visible",showWaveform_);publish();}
  int x(int64_t ms)const{return 24+int(std::clamp(double(ms-start_)*(width()-48)/span_,-double(width())*2,double(width())*3));}
  int64_t time(double pos)const{return std::clamp<int64_t>(start_+int64_t(std::llround((pos-24)*span_/std::max(1,width()-48))),0,duration_);}
  void publish(bool viewport=false){setProperty("duration_ms",qlonglong(duration_));setProperty("in_ms",qlonglong(in_));setProperty("out_ms",qlonglong(out_));setProperty("cursor_ms",qlonglong(cursor_));setProperty("view_start_ms",qlonglong(start_));setProperty("view_end_ms",qlonglong(start_+span_));setProperty("zoom_factor",double(duration_)/span_);setProperty("thumbnail_count",thumbnails_.size());setProperty("axis_left",24);setProperty("axis_right",width()-24);update();if(viewport&&viewChanged)viewChanged(start_,start_+span_);}
@@ -85,9 +85,9 @@ public:
  void paintEvent(QPaintEvent*)override{
   QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),QColor(30,33,39));
   if(showThumbnails_){auto targets=thumbnailTargets();for(size_t i=0;i<targets.size();++i){int left=24+int(i)*(width()-48)/int(targets.size()),right=24+int(i+1)*(width()-48)/int(targets.size());QRect tile(left,28,right-left-1,60);p.fillRect(tile,QColor(50,55,63));auto it=thumbnails_.constFind(targets[i]);if(it!=thumbnails_.cend()){auto size=it.value().size();size.scale(tile.size(),Qt::KeepAspectRatio);p.drawImage(QRect(tile.center()-QPoint(size.width()/2,size.height()/2),size),it.value());}else{p.setPen(Qt::gray);p.drawText(tile,Qt::AlignCenter,"…");}}}
-  if(showWaveform_){int top=28+(showThumbnails_?66:0),middle=top+30;QRect area(24,top,width()-48,60);p.fillRect(area,QColor(24,40,48));p.setPen(QColor(68,94,105));p.drawLine(24,middle,width()-24,middle);
+  if(showWaveform_){int top=28+(showThumbnails_?66:0),middle=top+waveHeight()/2;QRect area(24,top,width()-48,waveHeight());p.fillRect(area,QColor(24,40,48));p.setPen(QColor(68,94,105));p.drawLine(24,middle,width()-24,middle);
    if(waveform_.hasAudio&&!waveform_.peaks.empty()){p.save();p.setClipRect(area);p.setPen(QColor(81,208,203));auto count=waveform_.peaks.size();double length=double(waveform_.endMs-waveform_.startMs);
-    for(int px=24;px<width()-24;++px){auto from=time(px),to=time(px+1);if(to<waveform_.startMs||from>=waveform_.endMs)continue;size_t begin=size_t(std::clamp(double(from-waveform_.startMs)*count/length,0.0,double(count-1))),end=size_t(std::clamp(std::ceil(double(to-waveform_.startMs)*count/length),double(begin+1),double(count)));float peak=0;for(size_t i=begin;i<end;++i)peak=std::max(peak,waveform_.peaks[i]);int height=int(std::round(std::sqrt(peak)*27));if(height)p.drawLine(px,middle-height,px,middle+height);}
+    for(int px=24;px<width()-24;++px){auto from=time(px),to=time(px+1);if(to<waveform_.startMs||from>=waveform_.endMs)continue;size_t begin=size_t(std::clamp(double(from-waveform_.startMs)*count/length,0.0,double(count-1))),end=size_t(std::clamp(std::ceil(double(to-waveform_.startMs)*count/length),double(begin+1),double(count)));float peak=0;for(size_t i=begin;i<end;++i)peak=std::max(peak,waveform_.peaks[i]);int height=int(std::round(std::sqrt(peak)*(waveHeight()/2-3)));if(height)p.drawLine(px,middle-height,px,middle+height);}
     p.restore();}
    if(!waveMessage_.isEmpty()){p.setPen(Qt::lightGray);p.drawText(area,Qt::AlignCenter,waveMessage_);}
   }
@@ -106,6 +106,7 @@ public:
  void resizeEvent(QResizeEvent *e)override{QWidget::resizeEvent(e);publish(true);}
 };
 class Editor final:public QDialog {
+ bool compact_=false;
  obs_weak_source_t *filter_;QString path_,owner_,parentUuid_;
  Canvas *canvas_;Timeline *timeline_;QLabel *status_,*clock_,*zoomLabel_;QScrollBar *pan_;QDoubleSpinBox *inSpin_,*outSpin_;QPushButton *play_,*apply_;
  QTimer timer_,thumbnailTimer_;QElapsedTimer playClock_;int64_t duration_=0,in_=0,out_=0,cursor_=0,playStart_=0;double frameMs_=1000.0/30;
@@ -114,27 +115,27 @@ class Editor final:public QDialog {
  QCheckBox *thumbnailOption_,*waveformOption_;QTimer waveformTimer_;
  std::thread waveformWorker_;std::mutex waveformMutex_;std::condition_variable waveformWake_;
  bool waveformPending_=false;int64_t waveStart_=0,waveEnd_=1;std::atomic<uint64_t> waveformSequence_{0};
- void queueWaveform(){if(!ready_||!waveformOption_->isChecked())return;{std::lock_guard<std::mutex> lock(waveformMutex_);waveStart_=timeline_->property("view_start_ms").toLongLong();waveEnd_=timeline_->property("view_end_ms").toLongLong();waveformPending_=true;++waveformSequence_;}timeline_->waveMessage(QString::fromUtf8("파형 분석 중…"));if(!waveformWorker_.joinable())waveformWorker_=std::thread([this]{waveformWork();});waveformWake_.notify_one();}
+ void queueWaveform(){if(!ready_||!(compact_||waveformOption_->isChecked()))return;{std::lock_guard<std::mutex> lock(waveformMutex_);waveStart_=timeline_->property("view_start_ms").toLongLong();waveEnd_=timeline_->property("view_end_ms").toLongLong();waveformPending_=true;++waveformSequence_;}timeline_->waveMessage(QString::fromUtf8("파형 분석 중…"));if(!waveformWorker_.joinable())waveformWorker_=std::thread([this]{waveformWork();});waveformWake_.notify_one();}
  void waveformWork(){
 #ifdef _WIN32
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_LOWEST);
 #endif
   while(!stop_){uint64_t sequence;int64_t start,end;{std::unique_lock<std::mutex> lock(waveformMutex_);waveformWake_.wait(lock,[this]{return stop_||waveformPending_;});if(stop_)break;sequence=waveformSequence_.load();start=waveStart_;end=waveEnd_;waveformPending_=false;}
    auto cancel=[this,sequence]{return stop_||sequence!=waveformSequence_.load();};
-   try{auto wave=cue_editor::analyseWaveform(path_.toUtf8().constData(),start,end,cancel);if(cancel())continue;QMetaObject::invokeMethod(this,[this,sequence,wave=std::move(wave)]()mutable{if(sequence!=waveformSequence_.load()||!waveformOption_->isChecked())return;timeline_->setWaveform(std::move(wave));},Qt::QueuedConnection);}
+   try{auto wave=cue_editor::analyseWaveform(path_.toUtf8().constData(),start,end,cancel);if(cancel())continue;QMetaObject::invokeMethod(this,[this,sequence,wave=std::move(wave)]()mutable{if(sequence!=waveformSequence_.load()||!(compact_||waveformOption_->isChecked()))return;timeline_->setWaveform(std::move(wave));},Qt::QueuedConnection);}
    catch(const std::exception &e){if(cancel())continue;auto message=QString::fromUtf8(e.what());QMetaObject::invokeMethod(this,[this,sequence,message]{if(sequence==waveformSequence_.load())timeline_->waveMessage(QString::fromUtf8("파형 분석 실패: ")+message);},Qt::QueuedConnection);}
   }
  }
  void pause(){playing_=false;timer_.stop();play_->setText(QString::fromUtf8("▶ 재생"));}
  void sync(){if(!ready_)return;QSignalBlocker a(inSpin_),b(outSpin_);inSpin_->setValue(in_/1000.0);outSpin_->setValue(out_/1000.0);timeline_->setRange(duration_,in_,out_,cursor_,std::max<int64_t>(1,std::llround(frameMs_)));clock_->setText(QString::fromUtf8("현재 %1  /  전체 %2    선택 구간 %3").arg(timecode(cursor_),timecode(duration_),timecode(out_-in_)));setProperty("in_ms",qlonglong(in_));setProperty("out_ms",qlonglong(out_));}
  void request(int64_t target,bool before=false){if(!ready_)return;cursor_=std::clamp<int64_t>(target,0,duration_-1);sync();{std::lock_guard<std::mutex> lock(workMutex_);requested_=cursor_;requestedBefore_=before;pending_=true;++sequence_;}busy_=true;wake_.notify_one();}
- void viewport(int64_t start,int64_t end){auto span=end-start;{QSignalBlocker blocker(pan_);pan_->setEnabled(span<duration_);pan_->setValue(duration_>span?int(double(start)*1000000/(duration_-span)):0);}zoomLabel_->setText(QString::fromUtf8("×%1  %2 – %3").arg(duration_>0?double(duration_)/span:1.0,0,'f',1).arg(timecode(start),timecode(end)));if(ready_&&thumbnailOption_->isChecked())thumbnailTimer_.start(80);if(ready_&&waveformOption_->isChecked()){++waveformSequence_;waveformTimer_.start(150);}}
- void error(const QString &text){pause();busy_=false;apply_->setEnabled(false);status_->setText(text);setProperty("editor_error",text);}
+ void viewport(int64_t start,int64_t end){auto span=end-start;{QSignalBlocker blocker(pan_);pan_->setEnabled(span<duration_);pan_->setValue(duration_>span?int(double(start)*1000000/(duration_-span)):0);}zoomLabel_->setText(QString::fromUtf8("×%1  %2 – %3").arg(duration_>0?double(duration_)/span:1.0,0,'f',1).arg(timecode(start),timecode(end)));if(ready_&&(compact_||thumbnailOption_->isChecked()))thumbnailTimer_.start(80);if(ready_&&(compact_||waveformOption_->isChecked())){++waveformSequence_;waveformTimer_.start(150);}}
+ void error(const QString &text){pause();busy_=false;apply_->setEnabled(false);status_->setText(text);status_->show();setProperty("editor_error",text);}
  void apply(){
   auto *filter=obs_weak_source_get_source(filter_);if(!filter){error(QString::fromUtf8("원본 필터가 제거되어 적용할 수 없습니다."));return;}
   auto *parent=obs_get_source_by_uuid(parentUuid_.toUtf8().constData());
   bool matches=false;
-  if(parent){auto *attached=obs_source_get_filter_by_name(parent,obs_source_get_name(filter));auto *settings=obs_source_get_settings(parent);matches=attached==filter&&obs_data_get_bool(settings,"is_local_file")&&QString::fromUtf8(obs_data_get_string(settings,"local_file"))==path_;obs_data_release(settings);obs_source_release(attached);obs_source_release(parent);}
+  if(parent){auto *attached=obs_source_get_filter_by_name(parent,obs_source_get_name(filter));auto *settings=obs_source_get_settings(parent);matches=(!compact_||!obs_source_active(parent))&&attached==filter&&obs_data_get_bool(settings,"is_local_file")&&QString::fromUtf8(obs_data_get_string(settings,"local_file"))==path_;obs_data_release(settings);obs_source_release(attached);obs_source_release(parent);}
   if(!matches){obs_source_release(filter);error(QString::fromUtf8("원본 소스·파일이 변경되었거나 필터가 제거되었습니다. 창을 닫고 다시 여세요."));return;}
   auto *settings=obs_source_get_settings(filter);obs_data_set_double(settings,"in_seconds",in_/1000.0);obs_data_set_double(settings,"out_seconds",out_==duration_?0.0:out_/1000.0);obs_source_update(filter,settings);obs_data_release(settings);obs_source_update_properties(filter);obs_source_release(filter);accept();
  }
@@ -156,8 +157,8 @@ class Editor final:public QDialog {
   }catch(const std::exception &e){if(!stop_){auto message=QString::fromUtf8(e.what());QMetaObject::invokeMethod(this,[this,message]{error(QString::fromUtf8("영상 준비 실패: ")+message);},Qt::QueuedConnection);}}
  }
 public:
- Editor(obs_source_t *filter,QString parentUuid,QString path,double in,double out):QDialog(static_cast<QWidget*>(obs_frontend_get_main_window())),filter_(obs_source_get_weak_source(filter)),path_(std::move(path)),owner_(QString::fromUtf8(obs_source_get_uuid(filter))),parentUuid_(std::move(parentUuid)){
-  setObjectName("sunjoo_cue_editor");setProperty("owner_uuid",owner_);setWindowTitle(QString::fromUtf8("SJ-Media Cue — 구간 편집"));setAttribute(Qt::WA_DeleteOnClose);setModal(false);resize(1000,850);setMinimumSize(760,680);
+ Editor(obs_source_t *filter,QString parentUuid,QString path,double in,double out,QWidget *dock=nullptr):QDialog(dock?dock:static_cast<QWidget*>(obs_frontend_get_main_window())),compact_(dock!=nullptr),filter_(obs_source_get_weak_source(filter)),path_(std::move(path)),owner_(QString::fromUtf8(obs_source_get_uuid(filter))),parentUuid_(std::move(parentUuid)){
+  setObjectName("sunjoo_cue_editor");setProperty("owner_uuid",owner_);setWindowTitle(QString::fromUtf8("SJ-Media Cue — 구간 편집"));setAttribute(Qt::WA_DeleteOnClose);setModal(false);if(dock)setWindowFlags(Qt::Widget);else{resize(1000,850);setMinimumSize(760,680);}
   in_=int64_t(std::max(0.0,in)*1000);out_=int64_t(std::max(0.0,out)*1000);requested_=in_;
   auto *layout=new QVBoxLayout(this);layout->setSpacing(10);auto *file=new QLabel(QFileInfo(path_).fileName(),this);file->setToolTip(path_);file->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(file);
   canvas_=new Canvas(this);layout->addWidget(canvas_,1);clock_=new QLabel(this);layout->addWidget(clock_);
@@ -184,13 +185,29 @@ public:
   auto *footer=new QHBoxLayout;auto *signature=new QLabel("<small>SunjooAn · " FILTER_VERSION "</small>",this);signature->setObjectName("cue_editor_signature");footer->addWidget(signature);footer->addStretch();auto *buttons=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Cancel,this);apply_=buttons->button(QDialogButtonBox::Apply);apply_->setText(QString::fromUtf8("적용"));apply_->setObjectName("cue_apply");apply_->setEnabled(false);buttons->button(QDialogButtonBox::Cancel)->setText(QString::fromUtf8("취소"));buttons->button(QDialogButtonBox::Cancel)->setObjectName("cue_cancel");footer->addWidget(buttons);layout->addLayout(footer);
   connect(buttons->button(QDialogButtonBox::Cancel),&QPushButton::clicked,this,&QDialog::reject);connect(apply_,&QPushButton::clicked,this,[this]{apply();});
   connect(&timer_,&QTimer::timeout,this,[this]{auto target=playStart_+playClock_.elapsed();if(target>=out_){pause();request(std::max(in_,out_-int64_t(std::llround(frameMs_))));}else if(!busy_)request(target);});
-  thumbnailTimer_.setSingleShot(true);connect(&thumbnailTimer_,&QTimer::timeout,this,[this]{if(!thumbnailOption_->isChecked())return;auto targets=timeline_->thumbnailTargets();{std::lock_guard<std::mutex> lock(workMutex_);thumbnails_.clear();++thumbnailSequence_;for(auto target:targets)if(!timeline_->hasThumbnail(target))thumbnails_.push_back(target);}wake_.notify_one();});
+  thumbnailTimer_.setSingleShot(true);connect(&thumbnailTimer_,&QTimer::timeout,this,[this]{if(!(compact_||thumbnailOption_->isChecked()))return;auto targets=timeline_->thumbnailTargets();{std::lock_guard<std::mutex> lock(workMutex_);thumbnails_.clear();++thumbnailSequence_;for(auto target:targets)if(!timeline_->hasThumbnail(target))thumbnails_.push_back(target);}wake_.notify_one();});
+  if(dock){
+   layout->setContentsMargins(0,0,0,0);layout->setSpacing(3);
+   file->hide();signature->hide();canvas_->hide();thumbnailOption_->hide();waveformOption_->hide();
+   timeline_->setProperty("dock",true);timeline_->showThumbnails(true);timeline_->showWaveform(true);
+   zoomOut->hide();zoomIn->hide();zoomReset->hide();zoomLabel_->hide();
+   numbers->addWidget(buttons);
+   status_->hide();clock_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+   for(auto pair:{std::pair{"cue_previous","◀"}, {"cue_next","▶"},{"cue_mark_in","IN"},{"cue_mark_out","OUT"},{"cue_reset","전체"}}){
+    if(auto *b=findChild<QPushButton*>(pair.first)){b->setToolTip(b->text());b->setText(pair.second);}
+   }
+   apply_->setText("구간 적용");
+   buttons->button(QDialogButtonBox::Cancel)->setText("닫기");
+  }
   worker_=std::thread([this]{work();});
  }
  ~Editor()override{pause();thumbnailTimer_.stop();waveformTimer_.stop();stop_=true;wake_.notify_all();waveformWake_.notify_all();if(worker_.joinable())worker_.join();if(waveformWorker_.joinable())waveformWorker_.join();obs_weak_source_release(filter_);}
 };
 std::vector<QPointer<Editor>> editors;
 QPointer<QObject> editorDispatcher;
+}
+QWidget *cue_editor_inline(QWidget *dock,obs_source_t *filter,const char *uuid,const char *file,double in,double out){
+ return new Editor(filter,QString::fromUtf8(uuid),QString::fromUtf8(file),in,out,dock);
 }
 void cue_editor_open(obs_source_t *filter,const char *parentUuid,const char *localFile,double in,double out){
  if(!qApp||!filter||!localFile||!*localFile)return;
