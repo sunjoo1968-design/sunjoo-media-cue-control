@@ -25,7 +25,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QSet>
-#include <QScrollBar>
+#include "list-position.hpp"
 #include <QMap>
 #include <atomic>
 #include <cstring>
@@ -133,8 +133,8 @@ struct Dialog:QWidget {
  QListWidget *scenes=new QListWidget;
  QTreeWidget *tree=new QTreeWidget;
  QCheckBox *autoBox=new QCheckBox("새 로컬 미디어에 자동 적용");
- QLabel *summary=new QLabel,*status=new QLabel;
- QPushButton *apply=new QPushButton("필터 적용"),*remove=new QPushButton("필터 제거");
+ QLabel *selectedCount=new QLabel,*summary=new QLabel,*status=new QLabel;
+ QPushButton *apply=new QPushButton("＋ 필터 적용"),*remove=new QPushButton("− 필터 제거");
  QSet<Id> selected;
  QList<Id> queue;
  QSet<Id> retry;
@@ -182,7 +182,7 @@ struct Dialog:QWidget {
  QWidget *editArea=new QWidget,*playback=new QWidget;
  QPointer<QWidget> embedded;
  QLabel *target=new QLabel("필터가 적용된 소스를 선택하세요");
- QPushButton *expand=new QPushButton("편집 창"),*nativeApply=new QPushButton("선택 항목 적용");
+ QPushButton *expand=new QPushButton("편집 창"),*nativeApply=new QPushButton("재생 옵션 적용");
  QCheckBox *checks[4]{};
  const char *keys[4]={"looping","hw_decode","clear_on_media_end","linear_alpha"};
  QSpinBox *speed=new QSpinBox;
@@ -247,7 +247,7 @@ struct Dialog:QWidget {
    obs_source_release(s);
   }
   if(changed)obs_frontend_save();
-  status->setText(QString("재생 옵션 적용 %1 · 제외 %2").arg(changed).arg(ids.size()-changed));status->show();reload();
+  status->setToolTip({});status->setText(QString("재생 옵션 적용 완료 %1 · 제외 %2").arg(changed).arg(ids.size()-changed));status->show();reload();
  }
  void resetCollection(){
   busy=false;queue.clear();retry.clear();selected.clear();paths.clear();clearEditor();setEnabled(true);
@@ -266,7 +266,20 @@ struct Dialog:QWidget {
    #cueManager QTabBar::tab:selected{color:#53deef;border-bottom:2px solid #39cfe4;}
    #cueManager QPushButton {padding:4px 7px;min-width:0px;}
    #cueManager QPushButton#section {text-align:left;background:#303543;border:1px solid #485063;font-weight:600;}
-   #cueManager QPushButton#cueNativeApply:enabled{background:#2959cb;color:white;}
+   #cueManager QPushButton#cueApply,#cueManager QPushButton#cueRemove{
+    min-height:30px;border:1px solid transparent;border-radius:5px;font-weight:bold;color:white;}
+   #cueManager QPushButton#cueApply{background:#205bc8;}
+   #cueManager QPushButton#cueRemove{background:#b53342;}
+   #cueManager QPushButton#cueApply:enabled:hover{background:#286de2;}
+   #cueManager QPushButton#cueRemove:enabled:hover{background:#d2404e;}
+   #cueManager QPushButton#cueApply:focus,#cueManager QPushButton#cueRemove:focus{border-color:white;}
+   #cueManager QPushButton#cueApply:enabled:pressed{background:#163e88;}
+   #cueManager QPushButton#cueRemove:enabled:pressed{background:#852131;}
+   #cueManager QPushButton#cueApply:disabled{background:#283952;color:#a1afc7;}
+   #cueManager QPushButton#cueRemove:disabled{background:#49313a;color:#c4a8b0;}
+   #cueManager QLabel#cueSelected{color:#70def1;font-weight:bold;}
+   #cueManager QPushButton#cueNativeApply:enabled{background:#384052;border:1px solid #66728a;color:white;}
+   #cueManager QPushButton#cueNativeApply:enabled:hover{background:#505d74;}
    #cueManager QCheckBox::indicator:checked{background-color:#19768d;}
   )");
   auto *box=new QVBoxLayout(this);box->setContentsMargins(5,4,5,4);box->setSpacing(5);
@@ -282,17 +295,25 @@ struct Dialog:QWidget {
   scenes->setMaximumHeight(100);scenes->hide();box->addWidget(scenes);
   tree->setHeaderLabels({"미디어 소스","길이","상태","남은 시간","필터"});
   tree->setRootIsDecorated(false);tree->setMinimumHeight(136);tree->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
-  tree->setAlternatingRowColors(true);tree->setUniformRowHeights(true);
+  tree->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);tree->setAlternatingRowColors(true);tree->setUniformRowHeights(true);
   tree->header()->setStretchLastSection(false);tree->header()->setSectionResizeMode(0,QHeaderView::Stretch);
   for(int i=1;i<=4;i++)tree->setColumnWidth(i,i==2?86:i==4?56:70);
   box->addWidget(tree,1);
   auto *tools=new QHBoxLayout;box->addLayout(tools);
   auto *all=new QPushButton("전체 선택"),*none=new QPushButton("선택 해제");
   all->setObjectName("cueAll");apply->setObjectName("cueApply");remove->setObjectName("cueRemove");autoBox->setObjectName("cueAuto");
-  tools->addWidget(all);tools->addWidget(none);tools->addStretch();tools->addWidget(apply);tools->addWidget(remove);
-  auto section=[&](QPushButton *button,QWidget *body){
-   auto sectionName=button->text();button->setObjectName("section");button->setText("⌄  "+sectionName);
-   box->addWidget(button);box->addWidget(body);
+  tools->addWidget(all);tools->addWidget(none);tools->addStretch();selectedCount->setObjectName("cueSelected");tools->addWidget(selectedCount);
+  auto *actions=new QHBoxLayout;box->addLayout(actions);
+  for(auto *button:{apply,remove}){
+   button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
+   actions->addWidget(button,1);
+  }
+  apply->setToolTip("체크한 미적용 소스에 SJ-Media Cue 필터를 추가합니다.");
+  remove->setToolTip("체크한 소스의 필터와 저장된 In/Out 설정을 제거합니다.");
+  box->addWidget(status);status->setWordWrap(true);status->hide();
+  auto section=[&](QPushButton *button,QWidget *body,bool expanded=true){
+   auto sectionName=button->text();button->setObjectName("section");button->setText((expanded?"⌄  ":"›  ")+sectionName);
+   box->addWidget(button);box->addWidget(body);body->setVisible(expanded);
    connect(button,&QPushButton::clicked,this,[=]{body->setVisible(body->isHidden());button->setText((body->isHidden()?"›  ":"⌄  ")+sectionName);});
   };
   section(new QPushButton("구간 편집"),editArea);
@@ -300,7 +321,7 @@ struct Dialog:QWidget {
   auto *row=new QHBoxLayout;row->addWidget(target,1);row->addWidget(expand);editBox->addLayout(row);
   target->setTextFormat(Qt::PlainText);target->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
   expand->setEnabled(false);connect(expand,&QPushButton::clicked,this,[this]{openEditor(true);});
-  section(new QPushButton("재생 옵션"),playback);
+  section(new QPushButton("재생 옵션"),playback,false);
   auto *grid=new QGridLayout(playback);grid->setContentsMargins(3,2,3,2);
   const char *labels[]={"루프 반복","가능한 경우 하드웨어 디코딩 사용","재생이 끝나면 아무것도 표시하지 않기","선형 공간에 알파 값 적용하기"};
   for(int n=0;n<4;n++){checks[n]=new QCheckBox(labels[n]);checks[n]->setObjectName(keys[n]);grid->addWidget(checks[n],n/2,n%2);}
@@ -313,9 +334,9 @@ struct Dialog:QWidget {
   auto *normal=new QPushButton("↺");normal->setToolTip("속도 100%");speedLine->addWidget(normal);
   connect(normal,&QPushButton::clicked,this,[this]{speed->setValue(100);});grid->addLayout(speedLine,2,0,1,2);
   autoBox->setChecked(automatic);autoBox->setToolTip("현재 장면 모음에 저장합니다. 출력 중인 소스는 제외합니다.");
-  auto *bottom=new QHBoxLayout;box->addLayout(bottom);
+  auto *bottom=new QHBoxLayout;grid->addLayout(bottom,3,0,1,2);
   auto *reset=new QPushButton("초기화");reset->setObjectName("cueNativeReset");nativeApply->setObjectName("cueNativeApply");nativeApply->setToolTip("체크한 소스에 네 옵션과 속도를 함께 적용합니다. 체크하지 않은 옵션은 해제됩니다.");
-  bottom->addWidget(autoBox);bottom->addStretch();bottom->addWidget(reset);bottom->addWidget(nativeApply);
+  box->addWidget(autoBox);bottom->addStretch();bottom->addWidget(reset);bottom->addWidget(nativeApply);
   connect(reset,&QPushButton::clicked,this,[this]{resetOptions();});
   connect(nativeApply,&QPushButton::clicked,this,[this]{applyOptions();});
   connect(lock,&QCheckBox::toggled,this,[this](bool on){
@@ -329,7 +350,6 @@ struct Dialog:QWidget {
    }
    if(id!=focusId||(!embedded&&!filterUuid.isEmpty())){clearEditor();focusId=id;openEditor(false);}
   });
-  box->addWidget(status);status->setWordWrap(true);status->hide();
   auto *foot=new QHBoxLayout;box->addLayout(foot);
   foot->addWidget(summary,1);foot->addWidget(new QLabel("<small>SunjooAn · v" FILTER_VERSION "</small>"));
   connect(autoBox,&QCheckBox::toggled,this,[](bool on){automatic=on;++generation;pending.clear();obs_frontend_save();});
@@ -373,7 +393,8 @@ struct Dialog:QWidget {
    if(item->checkState(0)==Qt::Checked){if(has)++del;else ++add;}
   }
   int total=paths.size();
-  summary->setText(QString("표시 %1    적용 %2    미적용 %3    선택 %4").arg(total).arg(found).arg(total-found).arg(add+del));
+  selectedCount->setText(QString("%1개 선택").arg(add+del));
+  summary->setText(QString("표시 %1    적용 %2    미적용 %3").arg(total).arg(found).arg(total-found));
   bool allow=!busy&&!lock->isChecked();
   apply->setEnabled(allow&&add);remove->setEnabled(allow&&del);nativeApply->setEnabled(allow&&(add+del));
  }
@@ -399,13 +420,13 @@ struct Dialog:QWidget {
    auto *item=new QListWidgetItem(i.value(),scenes);item->setData(Qt::UserRole,i.key());
    item->setCheckState(roots.contains(i.key())?Qt::Checked:Qt::Unchecked);
   }
-  scenes->sortItems();scenes->verticalScrollBar()->setValue(old);
+  scenes->sortItems();scenes->doItemsLayout();scenes->verticalScrollBar()->setValue(old);
   if(scope->currentIndex()==1){
    roots.clear();
    auto *s=obs_frontend_preview_program_mode_active()?obs_frontend_get_current_preview_scene():obs_frontend_get_current_scene();
    if(s)roots.insert(obs_source_get_uuid(s));obs_source_release(s);
   }
-  old=tree->verticalScrollBar()->value();tree->clear();QSet<Id> keep;
+  const cue_list::ListPosition position(tree);tree->clear();QSet<Id> keep;
   const auto query=search->text().trimmed();
   QMap<Id,QString> nextPaths;
   QMap<QString,QList<Id>> groups;
@@ -451,7 +472,7 @@ struct Dialog:QWidget {
   }
   }
   if(!editing&&!focusId.isEmpty())clearEditor();
-  paths=nextPaths;selected=keep;tree->verticalScrollBar()->setValue(old);refreshTime();counts();
+  paths=nextPaths;selected=keep;refreshTime();counts();position.restore(tree);
  }
  void start(bool del){
   if(busy||lock->isChecked()||selected.isEmpty())return;
@@ -478,6 +499,8 @@ struct Dialog:QWidget {
   }
   status->setText(QString("%1   성공 %2   제외 %3   실패 %4   남음 %5").arg(removing?"제거":"적용").arg(done).arg(skipped).arg(failed).arg(queue.size()));
   if(!queue.isEmpty()){QTimer::singleShot(35,this,[this]{step();});return;}
+  status->setText(QString("%1 %2 · 성공 %3 · 제외 %4 · 실패 %5")
+   .arg(removing?"필터 제거":"필터 적용").arg(failed?"결과 확인":"완료").arg(done).arg(skipped).arg(failed));
   if(failed){
    status->setToolTip(errors.join("\n").toHtmlEscaped().replace("\n","<br>"));
    status->setText(status->text()+" · 실패 항목 재선택 (마우스를 올려 확인)");

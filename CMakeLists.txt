@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(sunjoo_media_cue_filter VERSION 0.9.0 LANGUAGES CXX RC)
+project(sunjoo_media_cue_filter VERSION 0.9.1 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 17)
 get_filename_component(WORKSPACE "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(OBS_MAJOR "33" CACHE STRING "OBS 33 only")
@@ -89,3 +89,6 @@ target_include_directories(manager-media-tests PRIVATE src "${FFMPEG_SDK}/includ
 target_link_libraries(manager-media-tests PRIVATE Qt6::Core "${FFMPEG_SDK}/lib/avformat.lib" "${FFMPEG_SDK}/lib/avutil.lib")
 
 set_target_properties(sunjoo-media-cue-filter PROPERTIES OUTPUT_NAME sj-media-cue)
+
+add_executable(manager-scroll-tests EXCLUDE_FROM_ALL tests/manager-scroll.cpp)
+target_link_libraries(manager-scroll-tests PRIVATE Qt6::Widgets)
