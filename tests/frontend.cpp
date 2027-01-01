@@ -684,6 +684,22 @@ static void managerTest(){
    bool ok=true;
    for(int i=0;i<40;++i){auto *s=obs_get_source_by_name(("Batch "+std::to_string(i)).c_str());ok&=s&&cueCount(s)==1;obs_source_release(s);}
    check(ok,"Batch adds exactly one filter per unique source");
+   auto click=[d](const char *name){d->findChild<QPushButton*>(name)->click();};
+   click("cueListToggle");
+   auto *list=d->findChild<QListWidget*>("cuePlaylist");
+   for(int i=0;i<tree->topLevelItemCount();++i){
+    auto *row=tree->topLevelItem(i);
+    row->setCheckState(0,(row->text(0)=="Batch 3"||row->text(0)=="Batch 4")?Qt::Checked:Qt::Unchecked);
+   }
+   click("cueEnqueue");click("cueEnqueue");
+   check(list->count()==2,"Playlist ignores duplicate entries");
+   if(list->count()==2){
+    auto *second=list->item(1);list->setCurrentRow(1);click("cueUp");
+    check(list->item(0)==second,"Playlist reorder");
+    click("cueDrop");check(list->count()==1,"Playlist remove");
+    list->setCurrentRow(0);click("cuePrime");obs_frontend_save();
+   }
+   click("cueListToggle");
    auto *keep=obs_get_source_by_name("Batch 2");auto *old=obs_source_get_filter_by_name(keep,"Keep custom name");
    auto *settings=old?obs_source_get_settings(old):nullptr;
    check(settings&&obs_data_get_double(settings,"in_seconds")==0.25,"Existing named filter and In preserved");
@@ -721,6 +737,7 @@ static void managerTest(){
     obs_data_release(config);obs_source_release(again);
     check(d->findChild<QWidget*>("cue_timeline")->property("thumbnail_count").toInt()>0,"Filmstrip generated");
     check(d->findChild<QWidget*>("cue_timeline")->property("waveform_bins").toInt()>0,"Waveform generated");
+    check(list->count()==1&&list->item(0)->text().contains("첫 화면 준비 완료"),"Playlist preloaded first frame");
     check(cueCount(extra)==1,"Automatic filter added");autoBox->click();
     dock->grab().save(qEnvironmentVariable("SJ_CUE_SHOT"));search->setText("Batch 39");all->click();
     QTimer::singleShot(100,[]{if(auto *m=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))m->button(QMessageBox::Yes)->click();});
@@ -732,6 +749,13 @@ static void managerTest(){
  });
 }
 static void run(){
+ if(qEnvironmentVariableIsSet("FILTER_TEST_RESTORE")){
+  QTimer::singleShot(1600,[]{
+   auto *list=static_cast<QWidget*>(obs_frontend_get_main_window())->findChild<QListWidget*>("cuePlaylist");
+   check(list&&list->count()==1&&list->item(0)->text().contains("Batch 3"),"Playlist restored on restart");
+   finish(nullptr,nullptr,nullptr);
+  });return;
+ }
  if(qEnvironmentVariableIsSet("FILTER_TEST_MANAGER")){managerTest();return;}
  hostBaseline=qEnvironmentVariableIsSet("CUE_HOST_BASELINE");
  replayMode=(qEnvironmentVariableIntValue("FILTER_TEST_REPLAY")==1);replayEof=(qEnvironmentVariableIntValue("FILTER_TEST_EOF")==1);replayIn=(qEnvironmentVariableIntValue("FILTER_TEST_REPLAY_IN")==1);resetMode=(qEnvironmentVariableIntValue("FILTER_TEST_RESET")==1);

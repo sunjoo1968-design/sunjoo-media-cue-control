@@ -17,11 +17,11 @@ void convertPixels(Picture &picture, const AVFrame *frame, SwsContext *&scale);
 class PreviewDecoder {
  AVFormatContext *format_=nullptr;AVCodecContext *codec_=nullptr;
  AVPacket *packet_=nullptr;AVFrame *frame_=nullptr,*last_=nullptr;SwsContext *scale_=nullptr;
- std::atomic<bool> &stop_;bool fullSize_;int stream_=-1;int64_t start_=0;
+ std::atomic<bool> &stop_;bool fullSize_;int64_t pixelLimit_;int stream_=-1;int64_t start_=0;
  Picture convert(AVFrame *frame);
  Picture seek(int64_t ms,bool before,const std::function<bool()> &cancel);
 public:
- explicit PreviewDecoder(std::atomic<bool> &stop,bool fullSize=false):stop_(stop),fullSize_(fullSize){}
+ explicit PreviewDecoder(std::atomic<bool> &stop,bool fullSize=false,int64_t pixelLimit=8192LL*8192):stop_(stop),fullSize_(fullSize),pixelLimit_(pixelLimit){}
  ~PreviewDecoder();
  void open(const std::string &path);
  Picture frameAt(int64_t ms,const std::function<bool()> &cancel);

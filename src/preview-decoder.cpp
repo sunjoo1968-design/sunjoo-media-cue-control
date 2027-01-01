@@ -14,6 +14,7 @@ void PreviewDecoder::open(const std::string &path){
  stream_=av_find_best_stream(format_,AVMEDIA_TYPE_VIDEO,-1,-1,nullptr,0);require(stream_,"Find video stream");
  auto *stream=format_->streams[stream_];auto *decoder=avcodec_find_decoder(stream->codecpar->codec_id);if(!decoder)throw std::runtime_error("Unsupported video codec");
  codec_=avcodec_alloc_context3(decoder);if(!codec_)throw std::bad_alloc();require(avcodec_parameters_to_context(codec_,stream->codecpar),"Video parameters");codec_->thread_count=1;require(avcodec_open2(codec_,decoder,nullptr),"Open video decoder");
+ if(int64_t(codec_->width)*codec_->height>pixelLimit_)throw std::runtime_error("Preview pixel limit");
  if(codec_->width<=0||codec_->height<=0||codec_->width>8192||codec_->height>8192)throw std::runtime_error("Video dimensions must be 1..8192");
  start_=stream->start_time==AV_NOPTS_VALUE?0:stream->start_time;
  durationMs=stream->duration!=AV_NOPTS_VALUE?av_rescale_q(stream->duration,stream->time_base,{1,1000}):format_->duration!=AV_NOPTS_VALUE?format_->duration/1000:0;
@@ -24,6 +25,7 @@ void PreviewDecoder::open(const std::string &path){
 }
 Picture PreviewDecoder::convert(AVFrame *f){
  if(f->color_trc==AVCOL_TRC_SMPTE2084||f->color_trc==AVCOL_TRC_ARIB_STD_B67)throw std::runtime_error("HDR preview is not supported by this SDR editor");
+ if(int64_t(f->width)*f->height>pixelLimit_)throw std::runtime_error("Preview pixel limit");
  Picture picture;double factor=fullSize_?1.0:std::min({1.0,960.0/f->width,540.0/f->height});picture.width=std::max(1,int(f->width*factor));picture.height=std::max(1,int(f->height*factor));
  auto pts=f->best_effort_timestamp;picture.timeMs=pts==AV_NOPTS_VALUE?0:std::max<int64_t>(0,av_rescale_q(pts-start_,format_->streams[stream_]->time_base,{1,1000}));
  picture.nextTimeMs=pts!=AV_NOPTS_VALUE&&f->duration>0?av_rescale_q(pts-start_+f->duration,format_->streams[stream_]->time_base,{1,1000}):picture.timeMs+int64_t(std::ceil(frameMs));

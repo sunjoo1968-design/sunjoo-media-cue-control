@@ -1,4 +1,9 @@
 #include <future>
+#include <mutex>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+void cue_clear_priority();
 #include "manager-media.hpp"
 #include <QFileInfo>
 // Copyright (C) 2026 SunjooAn. SPDX-License-Identifier: GPL-2.0-or-later.
@@ -35,6 +40,9 @@ constexpr auto filterId="sunjoo_media_cue_control";
 constexpr auto title="SJ-Media Cue";
 constexpr auto setting="sunjoo_media_cue_auto";
 using Id=QByteArray;
+std::mutex listMutex;
+QByteArray savedList;
+constexpr auto listKey="sj_media_cue_playlist_v1";
 bool media(obs_source_t *s){
  return s&&!obs_source_removed(s)&&!strcmp(obs_source_get_unversioned_id(s),"ffmpeg_source");
 }
@@ -249,7 +257,131 @@ struct Dialog:QWidget {
   if(changed)obs_frontend_save();
   status->setToolTip({});status->setText(QString("재생 옵션 적용 완료 %1 · 제외 %2").arg(changed).arg(ids.size()-changed));status->show();reload();
  }
+ // An ordered list of local source UUIDs. Never rebind missing sources by name.
+ QListWidget *rundown=new QListWidget;
+ QLabel *health=new QLabel;
+ QWidget *listPanel=new QWidget;
+ Id primed;
+ QSet<Id> lastLive;
+ void clearPrime(){primed.clear();cue_clear_priority();}
+ void listChanged(){
+  if(!ready)return;
+  QJsonArray entries;
+  for(int i=0;i<rundown->count();++i){
+   auto *r=rundown->item(i);
+   entries.append(QJsonObject{{"uuid",QString::fromUtf8(r->data(Qt::UserRole).toByteArray())},{"name",r->data(Qt::UserRole+1).toString()}});
+  }
+  {std::lock_guard<std::mutex> guard(listMutex);savedList=QJsonDocument(entries).toJson(QJsonDocument::Compact);}
+  obs_frontend_save();
+  reload();
+ }
+ void appendCue(const Id &id,const QString &name){
+  if(id.isEmpty()||rundown->count()>=256)return;
+  for(int j=0;j<rundown->count();++j)if(rundown->item(j)->data(Qt::UserRole).toByteArray()==id)return;
+  auto *r=new QListWidgetItem(name,rundown);
+  r->setData(Qt::UserRole,id);r->setData(Qt::UserRole+1,name);
+ }
+ void restoreList(){
+  rundown->clear();clearPrime();lastLive.clear();
+  QByteArray json;
+  {std::lock_guard<std::mutex> guard(listMutex);json=savedList;}
+  for(auto v:QJsonDocument::fromJson(json).array()){
+   auto o=v.toObject();auto id=o["uuid"].toString().toUtf8();
+   if(id.size()==36&&!id.contains('\0'))appendCue(id,o["name"].toString().left(256));
+  }
+ }
+ int prime(const Id &id,bool request){
+  int result=-2;
+  auto *s=obs_get_source_by_uuid(id.constData());
+  if(media(s)&&local(s)&&!obs_source_active(s)&&!obs_source_showing(s)){
+   Filters filters(s);
+   for(auto *filter:filters.list)if(obs_source_enabled(filter)){
+    calldata_t cd{};
+    calldata_set_bool(&cd,"request",request);
+    if(proc_handler_call(obs_source_get_proc_handler(filter),"sj_prime",&cd))result=int(calldata_int(&cd,"state"));
+    calldata_free(&cd);break;
+   }
+  }
+  obs_source_release(s);
+  return result;
+ }
+ void updateList(const Scan &scan){
+  QSet<Id> live;
+  int missing=0,unfiltered=0,checking=0,next=-1;
+  for(int i=0;i<rundown->count();++i){
+   auto *r=rundown->item(i);auto id=r->data(Qt::UserRole).toByteArray();
+   const auto it=scan.rows.constFind(id);
+   QString state;
+   bool bad=false;
+   if(it==scan.rows.cend()){state="소스 누락";bad=true;}
+   else{
+    r->setData(Qt::UserRole+1,it->name);r->setToolTip(it->path);
+    if(!it->valid||cue_list::audioExtension(it->path)){state="로컬 영상 없음";bad=true;}
+    else if(!files.contains(it->path)){state="검사 중";++checking;}
+    else if(files.value(it->path).size<=0||files.value(it->path).audio||it->error){state="파일 확인 필요";bad=true;}
+    else if(it->live){
+     state="송출 중";live.insert(id);
+     if(!lastLive.contains(id))next=i+1;
+    }else if(!it->applied){state="필터 필요";++unfiltered;}
+    else if(id==primed){
+     const int code=prime(id,false);
+     state=code==2?"첫 화면 준비 완료":code==-1?"기본 준비 사용":code==-2?"프리뷰 / 필터 확인":"준비 중";
+    }else state="대기";
+   }
+   if(bad)++missing;
+   r->setForeground(bad?QBrush(QColor("#ff917d")):QBrush());
+   r->setText(QString("%1. %2 · %3").arg(i+1).arg(r->data(Qt::UserRole+1).toString(),state));
+   r->setData(Qt::UserRole+2,!bad&&it!=scan.rows.cend()&&it->applied&&!it->live&&files.contains(it->path));
+  }
+  lastLive=live;
+  health->setText(QString("%1개 · 누락/오류 %2 · 필터 필요 %3 · 검사 중 %4").arg(rundown->count()).arg(missing).arg(unfiltered).arg(checking));
+  if(!lock->isChecked()&&next>=0&&next<rundown->count())prepareRow(next);
+ }
+ void prepareRow(int i){
+  auto *r=rundown->item(i);
+  if(!r||busy||lock->isChecked())return;
+  if(!r->data(Qt::UserRole+2).toBool()){health->setText("로컬 파일과 활성 필터를 확인하세요.");return;}
+  auto id=r->data(Qt::UserRole).toByteArray();
+  if(prime(id,true)<0){health->setText("프리뷰·송출 중이거나 필터가 비활성 상태입니다.");return;}
+  primed=id;rundown->setCurrentRow(i);health->setText("첫 화면 준비 요청 · 재생이나 장면 전환은 하지 않습니다.");
+ }
+ void buildList(QVBoxLayout *box){
+  auto *toggle=new QPushButton("재생 목록  ▸");toggle->setCheckable(true);toggle->setObjectName("cueListToggle");
+  box->addWidget(toggle);box->addWidget(listPanel);listPanel->hide();
+  auto *col=new QVBoxLayout(listPanel);col->setContentsMargins(0,0,0,0);
+  rundown->setObjectName("cuePlaylist");rundown->setMaximumHeight(120);
+  health->setObjectName("cueHealth");health->setWordWrap(true);
+  col->addWidget(rundown);col->addWidget(health);
+  auto *bar=new QHBoxLayout;col->addLayout(bar);
+  auto button=[&](const char *id,const char *label,auto fn){
+   auto *p=new QPushButton(label);p->setObjectName(id);bar->addWidget(p);
+   connect(p,&QPushButton::clicked,this,[this,fn]{if(ready&&!busy&&!lock->isChecked())fn();});
+  };
+  button("cueEnqueue","선택 추가",[this]{
+   for(int i=0;i<tree->topLevelItemCount();++i){
+    auto *r=tree->topLevelItem(i);
+    if(r->checkState(0)==Qt::Checked)appendCue(r->data(0,Qt::UserRole).toByteArray(),r->text(0));
+   }
+   listChanged();
+  });
+  for(int delta:{-1,1})button(delta<0?"cueUp":"cueDown",delta<0?"↑":"↓",[this,delta]{
+   int i=rundown->currentRow(),j=i+delta;
+   if(i<0||j<0||j>=rundown->count())return;
+   rundown->insertItem(j,rundown->takeItem(i));rundown->setCurrentRow(j);listChanged();
+  });
+  button("cueDrop","목록 제외",[this]{
+   auto *r=rundown->takeItem(rundown->currentRow());if(!r)return;
+   if(r->data(Qt::UserRole).toByteArray()==primed)clearPrime();
+   delete r;listChanged();
+  });
+  button("cuePrime","선택 준비",[this]{prepareRow(rundown->currentRow());});
+  connect(toggle,&QPushButton::toggled,this,[this,toggle](bool on){
+   toggle->setText(on?"재생 목록  ▾":"재생 목록  ▸");listPanel->setVisible(on);
+   if(on)reload();
+  });
+ }
  void resetCollection(){
+  clearPrime();rundown->clear();lastLive.clear();
   busy=false;queue.clear();retry.clear();selected.clear();paths.clear();clearEditor();setEnabled(true);
   tree->clear();scenes->clear();endedAt.clear();status->hide();resetOptions();lock->setChecked(false);
   QSignalBlocker guard(autoBox);autoBox->setChecked(false);counts();
@@ -299,6 +431,7 @@ struct Dialog:QWidget {
   tree->header()->setStretchLastSection(false);tree->header()->setSectionResizeMode(0,QHeaderView::Stretch);
   for(int i=1;i<=4;i++)tree->setColumnWidth(i,i==2?86:i==4?56:70);
   box->addWidget(tree,1);
+  buildList(box);
   auto *tools=new QHBoxLayout;box->addLayout(tools);
   auto *all=new QPushButton("전체 선택"),*none=new QPushButton("선택 해제");
   all->setObjectName("cueAll");apply->setObjectName("cueApply");remove->setObjectName("cueRemove");autoBox->setObjectName("cueAuto");
@@ -340,7 +473,7 @@ struct Dialog:QWidget {
   connect(reset,&QPushButton::clicked,this,[this]{resetOptions();});
   connect(nativeApply,&QPushButton::clicked,this,[this]{applyOptions();});
   connect(lock,&QCheckBox::toggled,this,[this](bool on){
-   editArea->setEnabled(!on);playback->setEnabled(!on);autoBox->setEnabled(!on);counts();
+   listPanel->setEnabled(!on);editArea->setEnabled(!on);playback->setEnabled(!on);autoBox->setEnabled(!on);counts();
   });
   connect(tree,&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem *row,int column){
    Id id=row->data(0,Qt::UserRole).toByteArray();
@@ -472,6 +605,7 @@ struct Dialog:QWidget {
   }
   }
   if(!editing&&!focusId.isEmpty())clearEditor();
+  updateList(scan);
   paths=nextPaths;selected=keep;refreshTime();counts();position.restore(tree);
  }
  void start(bool del){
@@ -540,8 +674,14 @@ void signal(void *data,calldata_t *args){
  },Qt::QueuedConnection);
 }
 void save(obs_data_t *d,bool saving,void*){
- if(saving)obs_data_set_bool(d,setting,automatic.load());
- else automatic=obs_data_get_bool(d,setting);
+ std::lock_guard<std::mutex> guard(listMutex);
+ if(saving){
+  obs_data_set_bool(d,setting,automatic.load());
+  obs_data_set_string(d,listKey,savedList.constData());
+ }else{
+  automatic=obs_data_get_bool(d,setting);
+  savedList=obs_data_get_string(d,listKey);
+ }
 }
 void event(obs_frontend_event e,void*){
  if(e==OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING||e==OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP||e==OBS_FRONTEND_EVENT_EXIT){
@@ -550,7 +690,7 @@ void event(obs_frontend_event e,void*){
  }
  if(e==OBS_FRONTEND_EVENT_FINISHED_LOADING||e==OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED){
   ready=true;
-  if(window){QSignalBlocker block(window->autoBox);window->autoBox->setChecked(automatic.load());window->reload();}
+  if(window){window->restoreList();QSignalBlocker block(window->autoBox);window->autoBox->setChecked(automatic.load());window->reload();}
  }
 }
 void hooks(bool on){

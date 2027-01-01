@@ -95,6 +95,13 @@ bool visibleInScene(obs_source_t *source) {
  return visibility.visible.count(obs_source_get_uuid(source))!=0;
 }
 // Video thread owns the LRU. A single short-lived worker decodes one file.
+// The video thread consumes a single priority request from the dock.
+// No OBS source reference or decoder is retained by the dock.
+struct PrimeRequest {
+ std::string id;
+ std::atomic<int> state{0}; // 0 queued, 1 decoding, 2 ready, -1 unavailable
+};
+std::shared_ptr<PrimeRequest> priority;
 struct FirstPictures {
  using Image=std::shared_ptr<obs_source_frame>;
  struct Item {Image image;size_t bytes;uint64_t used;};
@@ -139,13 +146,31 @@ struct FirstPictures {
    bytes-=victim->second.bytes;items.erase(victim);
   }
  }
- bool warm(const std::string &file){
+ static std::string cacheKey(const std::string &file,int64_t target){
+  auto k=key(file);
+  if(!k.empty()&&target)k+="|in:"+std::to_string(target);
+  return k;
+ }
+ static Image decode(const std::string &file,int64_t target,std::atomic<bool> &stop){
+  if(!target)return cue_range::firstPicture(file,stop);
+  cue_editor::PreviewDecoder decoder(stop,true,1920LL*1080);
+  decoder.open(file);
+  auto pic=decoder.frameAt(target,[&]{return stop.load();});
+  if(stop||pic.rgba.empty()||pic.timeMs>target||target>=pic.nextTimeMs)return {};
+  obs_source_frame frame{};
+  frame.format=VIDEO_FORMAT_RGBA;frame.width=pic.width;frame.height=pic.height;
+  frame.data[0]=pic.rgba.data();frame.linesize[0]=pic.width*4;frame.full_range=true;
+  Image copy(obs_source_frame_create(frame.format,frame.width,frame.height),obs_source_frame_destroy);
+  if(copy)obs_source_frame_copy(copy.get(),&frame);
+  return copy;
+ }
+ bool warm(const std::string &file,int64_t target=0){
   collect();
   if(job.valid())return false;
-  pending=key(file);
+  pending=cacheKey(file,target);
   if(pending.empty()||items.count(pending))return true;
-  try{job=std::async(std::launch::async,[this,file]()->Image{
-   try{auto frame=cue_range::firstPicture(file,cancel);return frame&&key(file)==pending?frame:Image{};}catch(...){return {};}
+  try{job=std::async(std::launch::async,[this,file,target]()->Image{
+   try{auto frame=decode(file,target,cancel);return frame&&cacheKey(file,target)==pending?frame:Image{};}catch(...){return {};}
   });}catch(...){}
   return true;
  }
@@ -167,6 +192,36 @@ struct FirstPictures {
 struct Control {
  uint64_t warmRevision=UINT64_MAX;
  bool warmDone=false;
+ void primeNext(obs_source_t *source){
+  const auto request=std::atomic_load(&priority);
+  if(!request||request->id!=obs_source_get_uuid(self))return;
+  const int state=request->state.load();
+  if(state<0)return;
+  const auto now=os_gettime_ns();
+  if(state==2&&now<primeCheck)return;
+  primeCheck=now+1000000000ull;
+  pictures.collect();
+  if(pictures.job.valid())return;
+  auto *s=obs_source_get_settings(source);
+  const bool supported=pictures.budget&&obs_data_get_bool(s,"is_local_file")&&
+    obs_data_get_int(s,"speed_percent")==100&&!obs_data_get_int(s,"color_range")&&
+    !obs_data_get_bool(s,"hw_decode")&&!*obs_data_get_string(s,"ffmpeg_options")&&
+    !*obs_data_get_string(s,"input_format");
+  std::string file=obs_data_get_string(s,"local_file");
+  obs_data_release(s);
+  const auto key=supported?FirstPictures::cacheKey(file,inMs):std::string{};
+  if(key.empty()){request->state=-1;return;}
+  auto hit=pictures.items.find(key);
+  if(hit!=pictures.items.end()){
+   hit->second.used=now;request->state=2;return;
+  }
+  if(state==1&&primeKey==key){request->state=-1;return;}
+  primeKey=key;
+  pictures.warm(file,inMs);
+  request->state=pictures.job.valid()?1:-1;
+ }
+ uint64_t primeCheck=0;
+ std::string primeKey;
  void warmPicture(obs_source_t *source){
   if(!pictures.budget||!firstOpen||inMs||outMs||managed)return;
   const auto rev=parentRevision.load();
@@ -487,6 +542,27 @@ struct Control {
    if(canUseFirstPicture)pictures.display(source,path);
    zeroProbe=1;
   }else if(waitingRestart)restartNative(source);else if(state!=OBS_MEDIA_STATE_PLAYING)playNative(source,false);
+  // Only cover a silent preview seek. The native decoder still confirms
+  // readiness; a trimmed clip must retain its regular audio/video range cache.
+  if(!obs_source_active(source)&&!programHold&&canCacheRange&&!reuseStill){
+   auto req=std::atomic_load(&priority);
+   if(req&&req->id==obs_source_get_uuid(self)&&req->state==2){
+    pictures.collect();
+    auto hit=pictures.items.find(FirstPictures::cacheKey(path,target));
+    if(hit!=pictures.items.end()){
+     auto frame=*hit->second.image;frame.timestamp=os_gettime_ns();
+     if(target>0&&!outMs){
+      auto poster=std::make_shared<StillFrame>(&frame,target);
+      std::atomic_store(&still,poster);stillIn=target;reuseStill=true;
+      showStill(source);
+     }else{
+      obs_enter_graphics();obs_source_set_video_frame(source,&frame);
+      obs_source_show_preloaded_video(source);obs_leave_graphics();
+     }
+     if(std::getenv("FILTER_TEST_WARM"))blog(LOG_INFO,"[Cue] Playlist cache hit at %lld ms",(long long)target);
+    }
+   }
+  }
   priming=true;armed=false;rangeEnded=false;prepareAt=os_gettime_ns();appliedRevision=revision;
  }
  // Keep renderers out of the gap between async queue reset and upload.
@@ -686,6 +762,7 @@ struct Control {
   // Inspect scene-item visibility too: OBS can retain show/active counts briefly
   // while the eye-OFF audio transition is draining.
   if(!visible||(!showing&&!active)) {
+   primeNext(source);
    warmPicture(source);
    previewPlayback=false;previewStopRequest=false;
    playingRange.reset();
@@ -1001,6 +1078,16 @@ bool obs_module_load() {
  info.get_name=name;
  info.get_defaults=[](obs_data_t *d){obs_data_set_default_int(d,"warning_s",10);obs_data_set_default_int(d,"critical_s",5);};
  info.create=[](obs_data_t *settings,obs_source_t *s)->void*{auto *c=new Control(s);c->update(settings);
+ proc_handler_add(obs_source_get_proc_handler(s),"void sj_prime(in bool request, out int state)",[](void *data,calldata_t *cd){
+  auto *cue=static_cast<Control*>(data);
+  const auto *id=obs_source_get_uuid(cue->self);
+  auto req=std::atomic_load(&priority);
+  if(calldata_bool(cd,"request")){
+   req=std::make_shared<PrimeRequest>();req->id=id;
+   std::atomic_store(&priority,req);
+  }
+  calldata_set_int(cd,"state",req&&req->id==id?req->state.load():-2);
+ },c);
  proc_handler_add(obs_source_get_proc_handler(s),"void sj_remaining(out int ms, out int warning, out int critical, out bool flash)",[](void *data,calldata_t *cd){
   auto *cue=static_cast<Control*>(data);
   calldata_set_int(cd,"ms",cue->remaining.load());
@@ -1041,4 +1128,5 @@ bool obs_module_load() {
  info.get_properties=properties;obs_register_source(&info);cue_manager_load();
  blog(LOG_INFO,"[Media Cue Control] SunjooAn " FILTER_VERSION " / OBS " FILTER_OBS_MAJOR);return true;
 }
-void obs_module_unload(){cue_manager_unload();pictures.shutdown();visibility.connect(false);cue_editor_shutdown();}
+void cue_clear_priority(){std::atomic_store(&priority,std::shared_ptr<PrimeRequest>{});}
+void obs_module_unload(){cue_clear_priority();cue_manager_unload();pictures.shutdown();visibility.connect(false);cue_editor_shutdown();}
