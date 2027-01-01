@@ -1,0 +1,29 @@
+name: Publish SJ-Media Cue v1.0.0
+on:
+  push:
+    branches: ['release/sj-media-cue-v1.0.0']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'sunjoo1968-design/sunjoo-media-cue-control'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify archive and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/vnd.github.raw+json' repos/sunjoo1968-design/sunjoo-media-cue-control/git/blobs/eff7b33d337cd73f9b4c8660a3cc7af063109149 > SJ-Media-Cue-v1.0.0-OBS33-win64.zip
+          echo '1fe185f95b4f98a561d736a505e8d94291b3267d1adaf849bbe778d8d174a47b  SJ-Media-Cue-v1.0.0-OBS33-win64.zip' | sha256sum -c -
+          cat > notes.md <<'NOTES'
+          ## SJ-Media Cue v1.0.0
+          
+          - 장면 모음별 재생 목록 저장·복원, 순서 조정, 중복 방지 및 누락 파일 확인
+          - 도크를 열어 둔 상태에서 다음 영상의 첫 화면 준비 및 수동 선택 준비 지원
+          - 로컬 영상의 IN 지점을 반영하고 첫 화면 캐시와 작업 스레드를 공유합니다. 장면 전환과 재생은 운영자가 제어합니다.
+          
+          OBS Studio 33 · Windows x64. OBS 종료 후 SJ-Manager에서 업데이트하세요.
+          NOTES
+          gh release create v1.0.0 SJ-Media-Cue-v1.0.0-OBS33-win64.zip --repo sunjoo1968-design/sunjoo-media-cue-control --target 49170da61bf794040e4dab99949839993d03bafa --title 'SJ-Media Cue v1.0.0' --notes-file notes.md --latest
